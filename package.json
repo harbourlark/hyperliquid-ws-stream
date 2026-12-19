@@ -1,0 +1,43 @@
+{
+  "name": "hyperliquid-ws-stream",
+  "version": "0.1.0",
+  "description": "Zero-config TypeScript CLI and library for streaming live Hyperliquid WebSocket order books, BBO spreads, trades, and funding contexts as terminal tables or NDJSON.",
+  "type": "module",
+  "license": "MIT",
+  "bin": {
+    "hl-stream": "./dist/cli.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "start": "node dist/cli.js"
+  },
+  "keywords": [
+    "hyperliquid",
+    "websocket",
+    "orderbook",
+    "l2book",
+    "crypto",
+    "typescript",
+    "nodejs",
+    "cli",
+    "ndjson",
+    "perpetuals"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "dependencies": {
+    "@siebly/hyperliquid-api": "^1.0.5"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.8.0"
+  }
+}
