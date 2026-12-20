@@ -11,6 +11,27 @@ No API keys or wallet private keys are required for public market data feeds.
 - Supports both mainnet and `--testnet`
 - Strict TypeScript types directly from `@siebly/hyperliquid-api` with automatic reconnection and heartbeat management
 
+## Install from npm
+
+Run it straight away with `npx`:
+
+```bash
+npx hyperliquid-ws-stream --help
+```
+
+Or install it globally to get the `hl-stream` command:
+
+```bash
+npm install -g hyperliquid-ws-stream
+hl-stream --help
+```
+
+Use it as a library in your own project:
+
+```bash
+npm install hyperliquid-ws-stream
+```
+
 ## Quick start
 
 ```bash
