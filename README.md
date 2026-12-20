@@ -58,6 +58,10 @@ setTimeout(() => stream.close(), 10_000);
 
 This tool reads public market data only and never touches private keys. If you extend it to authenticate private requests or place orders, use a dedicated Hyperliquid API wallet with minimum required permissions and restrict access tightly.
 
+## Underlying SDK
+
+Built with [`@siebly/hyperliquid-api`](https://github.com/sieblyio/hyperliquid-api) ([docs](https://docs.siebly.com/hyperliquid/) | [siebly.com](https://siebly.com)).
+
 ## Licence
 
 MIT
