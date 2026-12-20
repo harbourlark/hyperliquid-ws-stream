@@ -1,9 +1,12 @@
 {
   "name": "hyperliquid-ws-stream",
-  "version": "0.1.0",
-  "description": "Zero-config TypeScript CLI and library for streaming live Hyperliquid WebSocket order books, BBO spreads, trades, and funding contexts as terminal tables or NDJSON.",
+  "version": "0.1.1",
+  "description": "Zero-config TypeScript CLI and library for streaming live Hyperliquid WebSocket API market data (BBO spreads, L2 order books, trades, funding contexts) as terminal output or NDJSON, built on the @siebly/hyperliquid-api SDK.",
   "type": "module",
   "license": "MIT",
+  "author": "harbourlark",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
   "bin": {
     "hl-stream": "./dist/cli.js"
   },
@@ -11,24 +14,42 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
-    }
+    },
+    "./package.json": "./package.json"
   },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md",
+    "SECURITY.md"
+  ],
   "scripts": {
     "build": "tsc",
     "typecheck": "tsc --noEmit",
-    "start": "node dist/cli.js"
+    "start": "node dist/cli.js",
+    "smoke": "node examples/smoke-stream.mjs",
+    "prepublishOnly": "npm run typecheck && npm run build"
   },
   "keywords": [
     "hyperliquid",
+    "hyperliquid-api",
+    "hyperliquid-sdk",
+    "hyperliquid-websocket",
+    "hyperliquid-typescript-sdk",
+    "hyperliquid-javascript-sdk",
     "websocket",
     "orderbook",
     "l2book",
+    "market-data",
     "crypto",
+    "crypto-exchange-api",
+    "perpetuals",
     "typescript",
     "nodejs",
     "cli",
     "ndjson",
-    "perpetuals"
+    "siebly"
   ],
   "engines": {
     "node": ">=20.0.0"
@@ -40,9 +61,6 @@
     "@types/node": "^22.0.0",
     "typescript": "^5.8.0"
   },
-  "files": [
-    "dist"
-  ],
   "repository": {
     "type": "git",
     "url": "git+https://github.com/harbourlark/hyperliquid-ws-stream.git"

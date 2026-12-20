@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { readFileSync, realpathSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import type { WebsocketMessageEvent } from '@siebly/hyperliquid-api';
 import {
   startHyperliquidStream,
@@ -12,7 +14,22 @@ const VALID_CHANNELS = new Set<StreamChannel>([
   'activeAssetCtx',
 ]);
 
-function parseArgs(argv: string[]) {
+function readVersion(): string {
+  const pkgUrl = new URL('../package.json', import.meta.url);
+  const pkg: { version?: string } = JSON.parse(readFileSync(pkgUrl, 'utf8'));
+  return pkg.version ?? '0.0.0';
+}
+
+function isStreamChannel(value: string): value is StreamChannel {
+  return VALID_CHANNELS.has(value as StreamChannel);
+}
+
+function fail(message: string): never {
+  console.error(`[hl-stream] ${message}\nRun hl-stream --help for usage.`);
+  process.exit(2);
+}
+
+export function parseArgs(argv: string[]) {
   let coins = ['BTC', 'ETH', 'SOL'];
   let channels: StreamChannel[] = ['bbo', 'trades'];
   let json = false;
@@ -28,12 +45,17 @@ function parseArgs(argv: string[]) {
         .map((c) => c.trim().toUpperCase())
         .filter(Boolean);
     } else if (arg === '--channels' && argv[i + 1]) {
-      const parsed = argv[++i]
+      const requested = argv[++i]
         .split(',')
         .map((c) => c.trim())
-        .filter((c): c is StreamChannel =>
-          VALID_CHANNELS.has(c as StreamChannel),
+        .filter(Boolean);
+      const invalid = requested.filter((c) => !isStreamChannel(c));
+      if (invalid.length > 0) {
+        fail(
+          `Unknown channel(s): ${invalid.join(', ')}. Valid: ${[...VALID_CHANNELS].join(', ')}`,
         );
+      }
+      const parsed = requested.filter(isStreamChannel);
       if (parsed.length > 0) channels = parsed;
     } else if (arg === '--json') {
       json = true;
@@ -43,6 +65,9 @@ function parseArgs(argv: string[]) {
       fastL2 = false;
     } else if (arg === '--limit' && argv[i + 1]) {
       limit = Math.max(0, Number.parseInt(argv[++i], 10) || 0);
+    } else if (arg === '--version' || arg === '-v') {
+      console.log(readVersion());
+      process.exit(0);
     } else if (arg === '--help' || arg === '-h') {
       console.log(`Usage: hl-stream [options]
 
@@ -55,12 +80,16 @@ Options:
   --testnet           Connect to Hyperliquid testnet
   --no-fast           Disable fast: true on l2Book subscriptions
   --limit <n>         Exit cleanly after receiving n events
+  -v, --version       Print the package version
   -h, --help          Show this help message
 `);
       process.exit(0);
+    } else {
+      fail(`Unknown or incomplete option: ${arg}`);
     }
   }
 
+  if (coins.length === 0) fail('No coins supplied to --coins');
   return { coins, channels, json, testnet, fastL2, limit };
 }
 
@@ -127,7 +156,8 @@ async function main() {
       count += 1;
       if (args.limit > 0 && count >= args.limit) {
         stream.close();
-        process.exit(0);
+        // Let stdout drain before exiting so piped NDJSON is never truncated
+        process.stdout.write('', () => process.exit(0));
       }
     },
     onError: (err) => {
@@ -143,7 +173,21 @@ async function main() {
   process.on('SIGTERM', shutdown);
 }
 
-main().catch((err) => {
-  console.error('[hl-stream] Fatal error:', err);
-  process.exit(1);
-});
+function isMainModule(): boolean {
+  if (!process.argv[1]) return false;
+  try {
+    return (
+      realpathSync(process.argv[1]) ===
+      realpathSync(fileURLToPath(import.meta.url))
+    );
+  } catch {
+    return false;
+  }
+}
+
+if (isMainModule()) {
+  main().catch((err) => {
+    console.error('[hl-stream] Fatal error:', err);
+    process.exit(1);
+  });
+}
