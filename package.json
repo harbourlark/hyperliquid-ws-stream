@@ -8,7 +8,7 @@
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "bin": {
-    "hl-stream": "./dist/cli.js"
+    "hl-stream": "dist/cli.js"
   },
   "exports": {
     ".": {
@@ -65,7 +65,7 @@
     "type": "git",
     "url": "git+https://github.com/harbourlark/hyperliquid-ws-stream.git"
   },
-  "homepage": "https://github.com/harbourlark/hyperliquid-ws-stream#readme",
+  "homepage": "https://docs.siebly.com/hyperliquid/",
   "bugs": {
     "url": "https://github.com/harbourlark/hyperliquid-ws-stream/issues"
   }
