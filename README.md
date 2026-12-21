@@ -6,7 +6,7 @@
 [![Node.js](https://img.shields.io/badge/Node.js-%3E%3D20-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
 [![Licence: MIT](https://img.shields.io/badge/Licence-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
-Stream live Hyperliquid WebSocket market data from your terminal or your own TypeScript code: BBO spreads, fast L2 order books, trades, and active asset contexts (mark price, funding, open interest). Output is either readable terminal lines or NDJSON for `jq`, log shippers, and scripts.
+Stream live Hyperliquid WebSocket market data from your terminal or your own TypeScript code: BBO spreads, fast L2 order books, trades, OHLCV candles, market-wide `allMids`, and active asset contexts (mark price, funding, open interest). Output is readable terminal lines, NDJSON for `jq` and log shippers, or an `AsyncIterable` stream in Node.js.
 
 No API keys, no wallet, no config. Transport, reconnection, and heartbeats are handled by the [`@siebly/hyperliquid-api`](https://github.com/sieblyio/hyperliquid-api) SDK, and every event is typed with its exported `WebsocketMessageEvent` union.
 
@@ -20,13 +20,14 @@ Hyperliquid WebSocket API (mainnet or --testnet)
   (connection, heartbeats, reconnect, typed events)
         |
         v
-buildSubscriptions(coins x channels)  ->  bbo | l2Book | trades | activeAssetCtx
+buildSubscriptions(coins, channels, { fastL2, interval })
+  -> bbo | l2Book | trades | activeAssetCtx | candle | allMids
         |
         v
-startHyperliquidStream({ onEvent })
+startHyperliquidStream({ onEvent, signal }) / streamHyperliquidEvents({ signal })
    |                         |
    v                         v
-hl-stream CLI            your own code (library import)
+hl-stream CLI            your own code (callback or for-await)
    |-- pretty lines (default)
    '-- NDJSON (--json)  ->  jq / files / log collectors
 ```
@@ -43,7 +44,7 @@ Install globally to get the `hl-stream` command:
 
 ```bash
 npm install -g hyperliquid-ws-stream
-hl-stream --coins HYPE --channels l2Book,activeAssetCtx
+hl-stream --coins HYPE,BTC --channels l2Book,candle,allMids --interval 1m
 ```
 
 Build from source:
@@ -58,14 +59,18 @@ node dist/cli.js --coins BTC,ETH,SOL --channels bbo,trades
 
 ## CLI options
 
+Flags accept either `--flag value` or `--flag=value`.
+
 | Flag | Default | Description |
 | --- | --- | --- |
-| `--coins <list>` | `BTC,ETH,SOL` | Comma-separated coin symbols (upper-cased automatically) |
-| `--channels <list>` | `bbo,trades` | Any of `bbo`, `l2Book`, `trades`, `activeAssetCtx`. Unknown names exit with code 2 |
+| `--coins <list>` | `BTC,ETH,SOL` | Comma-separated coin symbols (upper-cased and deduplicated automatically) |
+| `--channels <list>` | `bbo,trades` | Any of `bbo`, `l2Book`, `trades`, `activeAssetCtx`, `candle`, `allMids`. Unknown names exit with code 2 |
+| `--interval <iv>` | `1m` | Candle interval for `candle` (`1m`, `3m`, `5m`, `15m`, `30m`, `1h`, `2h`, `4h`, `8h`, `12h`, `1d`, `3d`, `1w`, `1M`) |
 | `--json` | off | Emit one JSON object per event (NDJSON) |
 | `--testnet` | off | Connect to Hyperliquid testnet instead of mainnet |
 | `--no-fast` | off | Disable `fast: true` on `l2Book` subscriptions |
 | `--limit <n>` | `0` (unlimited) | Exit with code 0 after `n` WebSocket events |
+| `--duration <sec>` | `0` (unlimited) | Exit with code 0 after `sec` seconds (flushes stdout cleanly) |
 | `-v, --version` | | Print the package version |
 | `-h, --help` | | Show usage |
 
@@ -79,8 +84,10 @@ Unknown or incomplete options exit with code 2. `Ctrl+C` (SIGINT) and SIGTERM cl
 | `l2Book` | `{ type: 'l2Book', coin, fast }` | bid/ask level counts, top bid, top ask |
 | `trades` | `{ type: 'trades', coin }` | one line per trade: side, price, size |
 | `activeAssetCtx` | `{ type: 'activeAssetCtx', coin }` | mark price, funding rate, open interest |
+| `candle` | `{ type: 'candle', coin, interval }` | live OHLCV bar for the selected interval |
+| `allMids` | `{ type: 'allMids' }` | market-wide mid prices (sent once, previews your `--coins`) |
 
-One subscription is sent per coin per channel. A single `trades` event can contain several trades; `--limit` counts events, not trades.
+One subscription is sent per coin per per-coin channel, and once globally for `allMids`. A single `trades` event can contain several trades; `--limit` counts events, not trades.
 
 ## Output modes
 
@@ -109,12 +116,12 @@ hl-stream --coins BTC,ETH --channels bbo --json \
 hl-stream --coins BTC,ETH,SOL,HYPE --channels activeAssetCtx --json --limit 4 \
   | jq -c '{coin: .data.coin, funding: .data.ctx.funding, oi: .data.ctx.openInterest}'
 
+# Capture 30 seconds of 1m BTC candles to NDJSON
+hl-stream --coins BTC --channels candle --interval 1m --duration 30 --json > btc-candles.ndjson
+
 # Only large trades (size above 1)
 hl-stream --coins BTC --channels trades --json \
   | jq -c '.data[] | select((.sz|tonumber) > 1) | {side, px, sz}'
-
-# Record a session to disk
-hl-stream --coins BTC --channels l2Book,trades --json > btc-session.ndjson
 ```
 
 ## Programmatic usage
@@ -123,12 +130,34 @@ hl-stream --coins BTC --channels l2Book,trades --json > btc-session.ndjson
 npm install hyperliquid-ws-stream
 ```
 
+Async iterator (`for await ... of`) with `AbortSignal`:
+
+```ts
+import { streamHyperliquidEvents } from 'hyperliquid-ws-stream';
+
+const controller = new AbortController();
+setTimeout(() => controller.abort(), 10_000);
+
+for await (const event of streamHyperliquidEvents({
+  coins: ['BTC', 'ETH'],
+  channels: ['bbo', 'candle'],
+  interval: '1m',
+  signal: controller.signal,
+})) {
+  if (event.channel === 'bbo') {
+    console.log(event.data.coin, event.data.bbo[0]?.px, event.data.bbo[1]?.px);
+  }
+}
+```
+
+Callback style:
+
 ```ts
 import { startHyperliquidStream } from 'hyperliquid-ws-stream';
 
 const stream = await startHyperliquidStream({
   coins: ['BTC', 'ETH'],
-  channels: ['bbo', 'l2Book'],
+  channels: ['bbo', 'l2Book', 'allMids'],
   onEvent: (event) => {
     if (event.channel === 'bbo') {
       console.log(event.data.coin, event.data.bbo[0]?.px, event.data.bbo[1]?.px);
@@ -142,20 +171,24 @@ setTimeout(() => stream.close(), 10_000);
 
 Exports:
 
+- `streamHyperliquidEvents(options)`: returns an `AsyncGenerator<WebsocketMessageEvent>` with `AbortSignal` support and automatic cleanup on `break` or abort.
 - `startHyperliquidStream(options)`: connects, subscribes, and returns `{ client, close }`. `client` is the underlying `WebsocketClient` if you need to add more subscriptions.
-- `buildSubscriptions(coins, channels, fastL2?)`: returns typed `WebsocketSubscription[]` without connecting.
-- Types `StreamChannel` and `StreamOptions`. Options: `coins`, `channels`, `testnet`, `fastL2`, `verbose` (SDK logging), `onEvent`, `onError`.
+- `buildSubscriptions(coins, channels, options?)`: returns deduplicated, typed `WebsocketSubscription[]` without connecting.
+- `VALID_CHANNELS`, `VALID_CANDLE_INTERVALS`, `isStreamChannel`, `isCandleInterval`.
+- Types `StreamChannel`, `StreamOptions`, `BuildSubscriptionsOptions`, `CandleInterval`, `WebsocketMessageEvent`, and `WebsocketSubscription`.
 
 Importing the package never starts the CLI.
 
-## Live smoke test
+## Tests and live smoke check
 
 ```bash
+npm run typecheck
 npm run build
+npm test
 npm run smoke
 ```
 
-Connects to Hyperliquid mainnet with no keys, checks `--version`, `--help`, invalid input handling, NDJSON events on `bbo`, `l2Book`, and `activeAssetCtx`, and pretty output, then exits 0 on pass (usually within 10 seconds).
+`npm test` runs the offline `node:test` unit suite (subscription building, CLI parsing, formatting, type guards, and `AbortSignal` handling). `npm run smoke` connects to Hyperliquid mainnet with no keys and checks live NDJSON and pretty streams across `bbo`, `l2Book`, `activeAssetCtx`, and `allMids`.
 
 ## Security
 
@@ -169,14 +202,15 @@ See [SECURITY.md](./SECURITY.md) for reporting issues.
 
 | Symptom | Fix |
 | --- | --- |
-| `Unknown channel(s)` | Channel names are case-sensitive: `bbo`, `l2Book`, `trades`, `activeAssetCtx` |
+| `Unknown channel(s)` | Channel names are case-sensitive: `bbo`, `l2Book`, `trades`, `activeAssetCtx`, `candle`, `allMids` |
+| `Unknown candle interval` | Valid intervals are `1m`, `3m`, `5m`, `15m`, `30m`, `1h`, `2h`, `4h`, `8h`, `12h`, `1d`, `3d`, `1w`, `1M` |
 | No output for a coin | Check the symbol is listed on Hyperliquid (perps use names like `BTC`, `HYPE`). Unknown coins receive no events |
 | Quiet `trades` stream | Trades only arrive when fills happen; add `bbo` to confirm the connection is live |
 | Connection errors behind a proxy or firewall | Outbound secure WebSocket traffic must be allowed. The SDK reconnects automatically once the network recovers |
 | `ERR_REQUIRE_ESM` | The package is ESM only. Use `import`, or `await import('hyperliquid-ws-stream')` from CommonJS |
 | Node version errors | Node.js 20 or newer is required |
 
-Need SDK-level logs? Pass `verbose: true` to `startHyperliquidStream`.
+Need SDK-level logs? Pass `verbose: true` to `startHyperliquidStream` or `streamHyperliquidEvents`.
 
 ## Related tools
 

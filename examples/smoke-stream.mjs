@@ -18,7 +18,7 @@ const version = spawnSync(process.execPath, [cli, '--version'], { encoding: 'utf
 check('--version', version.status === 0 && version.stdout.trim() === pkg.version, version.stdout.trim());
 
 const help = spawnSync(process.execPath, [cli, '--help'], { encoding: 'utf8' });
-check('--help', help.status === 0 && help.stdout.includes('--channels'));
+check('--help', help.status === 0 && help.stdout.includes('--channels') && help.stdout.includes('--duration'));
 
 const bad = spawnSync(process.execPath, [cli, '--channels', 'nope'], { encoding: 'utf8' });
 check('rejects unknown channel', bad.status === 2);
@@ -39,7 +39,7 @@ function runStream(args, timeoutMs) {
 }
 
 const json = await runStream(
-  ['--coins', 'BTC,ETH', '--channels', 'bbo,l2Book,activeAssetCtx', '--json', '--limit', '12'],
+  ['--coins=BTC,ETH', '--channels=bbo,l2Book,activeAssetCtx,allMids', '--json', '--limit=12'],
   12_000,
 );
 const events = json.out.split('\n').filter(Boolean).map((line) => {
@@ -57,8 +57,8 @@ check('at least 2 channels seen', Object.keys(counts).length >= 2, JSON.stringif
 const bbo = events.find((e) => e?.channel === 'bbo');
 check('bbo has bid and ask', Boolean(bbo?.data?.bbo?.[0]?.px && bbo?.data?.bbo?.[1]?.px), bbo ? `${bbo.data.coin} ${bbo.data.bbo[0].px}/${bbo.data.bbo[1].px}` : 'none');
 
-const pretty = await runStream(['--coins', 'BTC', '--channels', 'bbo', '--limit', '2'], 8_000);
-check('pretty output exits cleanly', pretty.code === 0 && /BBO\s+BTC/.test(pretty.out), `code=${pretty.code} ${pretty.out.split('\n')[0] || pretty.err.slice(0, 200)}`);
+const pretty = await runStream(['--coins', 'BTC', '--channels', 'bbo,allMids', '--limit', '2'], 8_000);
+check('pretty output exits cleanly', pretty.code === 0 && /(BBO|MIDS)/.test(pretty.out), `code=${pretty.code} ${pretty.out.split('\n')[0] || pretty.err.slice(0, 200)}`);
 
 console.log(`\n${failed ? 'Smoke test FAILED' : 'Smoke test passed'} in ${((Date.now() - started) / 1000).toFixed(1)}s`);
 process.exit(failed ? 1 : 0);

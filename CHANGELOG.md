@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.0
+
+- Added `candle` (with configurable `--interval`, default `1m`) and market-wide `allMids` WebSocket channels.
+- Added `streamHyperliquidEvents(options)` async generator export so TypeScript callers can consume live Hyperliquid events with `for await ... of`, plus `AbortSignal` cancellation support on `startHyperliquidStream`.
+- Added `--duration <seconds>` for timed CLI captures and `--flag=value` syntax support across CLI flags, plus coin and channel deduplication.
+- Added a `node:test` unit test suite (`npm test`) wired into `prepublishOnly` and GitHub Actions CI.
+
 ## 0.1.1
 
 - Fixed: the CLI entry point now only runs when executed directly (resolved with `realpathSync`, so `npx` and global symlinks work), and stdout is drained before `--limit` exits so piped NDJSON is never truncated.
