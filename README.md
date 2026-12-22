@@ -225,13 +225,13 @@ This project is built on Siebly's open-source exchange SDKs: typed REST and WebS
 | # | Package | Exchange | Repository |
 | --- | --- | --- | --- |
 | 1 | `@siebly/hyperliquid-api` | Hyperliquid | [sieblyio/hyperliquid-api](https://github.com/sieblyio/hyperliquid-api) |
-| 2 | `binance` | Binance | [tiagosiebler/binance](https://github.com/tiagosiebler/binance) |
-| 3 | `bybit-api` | Bybit | [tiagosiebler/bybit-api](https://github.com/tiagosiebler/bybit-api) |
-| 4 | `okx-api` | OKX | [tiagosiebler/okx-api](https://github.com/tiagosiebler/okx-api) |
-| 5 | `bitget-api` | Bitget | [tiagosiebler/bitget-api](https://github.com/tiagosiebler/bitget-api) |
-| 6 | `kucoin-api` | KuCoin | [tiagosiebler/kucoin-api](https://github.com/tiagosiebler/kucoin-api) |
-| 7 | `gateio-api` | Gate | [tiagosiebler/gateio-api](https://github.com/tiagosiebler/gateio-api) |
-| 8 | `coinbase-api` | Coinbase | [tiagosiebler/coinbase-api](https://github.com/tiagosiebler/coinbase-api) |
+| 2 | `binance` | Binance | [tiagosiebler/binance](https://github.com/sieblyio/binance) |
+| 3 | `bybit-api` | Bybit | [tiagosiebler/bybit-api](https://github.com/sieblyio/bybit-api) |
+| 4 | `okx-api` | OKX | [tiagosiebler/okx-api](https://github.com/sieblyio/okx-api) |
+| 5 | `bitget-api` | Bitget | [tiagosiebler/bitget-api](https://github.com/sieblyio/bitget-api) |
+| 6 | `kucoin-api` | KuCoin | [tiagosiebler/kucoin-api](https://github.com/sieblyio/kucoin-api) |
+| 7 | `gateio-api` | Gate | [tiagosiebler/gateio-api](https://github.com/sieblyio/gateio-api) |
+| 8 | `coinbase-api` | Coinbase | [tiagosiebler/coinbase-api](https://github.com/sieblyio/coinbase-api) |
 | 9 | `@siebly/kraken-api` | Kraken | [sieblyio/kraken-api](https://github.com/sieblyio/kraken-api) |
 | 10 | `@siebly/htx-api` | HTX | [sieblyio/htx-api](https://github.com/sieblyio/htx-api) |
 
