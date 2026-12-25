@@ -22,7 +22,8 @@
     "README.md",
     "LICENSE",
     "CHANGELOG.md",
-    "SECURITY.md"
+    "SECURITY.md",
+    "llms.txt"
   ],
   "scripts": {
     "build": "tsc",
@@ -51,7 +52,8 @@
     "nodejs",
     "cli",
     "ndjson",
-    "siebly"
+    "siebly",
+    "crypto-exchange-api-typescript"
   ],
   "engines": {
     "node": ">=20.0.0"
