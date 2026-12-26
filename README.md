@@ -217,10 +217,11 @@ Need SDK-level logs? Pass `verbose: true` to `startHyperliquidStream` or `stream
 - [hyperliquid-api-mcp](https://github.com/harbourlark/hyperliquid-api-mcp): MCP server giving AI agents Hyperliquid market data and trading tools
 - [hyperliquid-live-chart](https://github.com/harbourlark/hyperliquid-live-chart): live candlestick chart fed by Hyperliquid WebSockets
 - [tradingview-hyperliquid-webhook](https://github.com/harbourlark/tradingview-hyperliquid-webhook): route TradingView alerts to Hyperliquid orders
+- Video walkthrough: [Hyperliquid API in TypeScript: SDK Tutorial (REST & WebSocket)](https://youtu.be/2FKS7G1r1Js)
 
 ## Siebly SDK ecosystem
 
-This project is built on Siebly's open-source exchange SDKs: typed REST and WebSocket clients for Node.js and TypeScript, maintained by a global, remote team. Browse them at [siebly.io](https://siebly.io) and [siebly.com](https://siebly.com), with full docs at [docs.siebly.com](https://docs.siebly.com/) and the Hyperliquid guide at [docs.siebly.com/hyperliquid](https://docs.siebly.com/hyperliquid/).
+This project is built on Siebly's open-source exchange SDKs: typed REST and WebSocket clients for Node.js and TypeScript, maintained by a global, remote team. Browse them at [siebly.io](https://siebly.io) and [siebly.com](https://siebly.com), with full docs at [docs.siebly.com](https://docs.siebly.com/) and the Hyperliquid guide at [Hyperliquid TypeScript SDK docs](https://docs.siebly.com/hyperliquid/).
 
 | # | Package | Exchange | Repository |
 | --- | --- | --- | --- |
