@@ -63,7 +63,7 @@ Flags accept either `--flag value` or `--flag=value`.
 
 | Flag | Default | Description |
 | --- | --- | --- |
-| `--coins <list>` | `BTC,ETH,SOL` | Comma-separated coin symbols (upper-cased and deduplicated automatically) |
+| `--coins <list>` | `BTC,ETH,SOL` | Comma-separated coin symbols, deduplicated automatically. Plain lower-case input is upper-cased (`btc` becomes `BTC`); names are then resolved to canonical Hyperliquid names (see [Coin names](#coin-names)) |
 | `--channels <list>` | `bbo,trades` | Any of `bbo`, `l2Book`, `trades`, `activeAssetCtx`, `candle`, `allMids`. Unknown names exit with code 2 |
 | `--interval <iv>` | `1m` | Candle interval for `candle` (`1m`, `3m`, `5m`, `15m`, `30m`, `1h`, `2h`, `4h`, `8h`, `12h`, `1d`, `3d`, `1w`, `1M`) |
 | `--json` | off | Emit one JSON object per event (NDJSON) |
@@ -76,14 +76,31 @@ Flags accept either `--flag value` or `--flag=value`.
 
 Unknown or incomplete options exit with code 2. `Ctrl+C` (SIGINT) and SIGTERM close the socket and exit cleanly.
 
+## Coin names
+
+Hyperliquid coin names are case-sensitive on the wire. Before subscribing, the CLI and both library entry points resolve each requested name through the SDK's `nameToCoin()`, so common aliases work:
+
+| You pass | Subscribed as | Market |
+| --- | --- | --- |
+| `BTC`, `btc` | `BTC` | native perp |
+| `kPEPE`, `KPEPE`, `kpepe` | `kPEPE` | native perp with a lower-case `k` prefix (also `kSHIB`, `kBONK`, `kFLOKI`, `kLUNC`, `kNEIRO`, `kDOGS`) |
+| `HYPE/USDC` | `@107` | spot pair, by base/quote name |
+| `@107` | `@107` | spot pair, by spot index |
+| `PURR/USDC` | `PURR/USDC` | spot pair whose canonical name is the pair |
+| `xyz:TSLA`, `XYZ:TSLA` | `xyz:TSLA` | HIP-3 perp, `dex:coin` with a lower-case dex prefix |
+
+Names that cannot be resolved are still sent as given, and a warning is printed to stderr, for example `[hl-stream] Unknown Hyperliquid coin(s): NOPE`. If the metadata lookup itself fails (for example no network), the requested names are used unchanged.
+
+Spot markets subscribed with `activeAssetCtx` publish their updates on the `activeSpotAssetCtx` channel. Pretty output prints them as `CTX` lines with mark price, mid price, and 24 hour notional volume. The default `allMids` feed includes native perps and spot markets, but not HIP-3 markets.
+
 ## Channels
 
 | Channel | Subscription sent | Pretty output |
 | --- | --- | --- |
 | `bbo` | `{ type: 'bbo', coin }` | best bid and ask with sizes, spread in basis points |
-| `l2Book` | `{ type: 'l2Book', coin, fast }` | bid/ask level counts, top bid, top ask |
+| `l2Book` | `{ type: 'l2Book', coin, fast }` | bid/ask level counts, top bid, top ask. `fast: true` (default) returns 5 levels per side; `--no-fast` returns up to 20 |
 | `trades` | `{ type: 'trades', coin }` | one line per trade: side, price, size |
-| `activeAssetCtx` | `{ type: 'activeAssetCtx', coin }` | mark price, funding rate, open interest |
+| `activeAssetCtx` | `{ type: 'activeAssetCtx', coin }` | perps: mark price, funding rate, open interest. Spot: arrives as `activeSpotAssetCtx`, printed with mark price, mid price, 24 hour notional volume |
 | `candle` | `{ type: 'candle', coin, interval }` | live OHLCV bar for the selected interval |
 | `allMids` | `{ type: 'allMids' }` | market-wide mid prices (sent once, previews your `--coins`) |
 
@@ -104,6 +121,61 @@ NDJSON (`--json`), one line per event:
 ```
 
 `ts` is the local receive time in milliseconds; `data` is the payload exactly as typed by `@siebly/hyperliquid-api`.
+
+## Example output
+
+Captured from the public Hyperliquid mainnet WebSocket on 27 December 2026, around 15:55 UK. No keys are needed for any of these commands.
+
+Best bid and offer for BTC and ETH, pretty output:
+
+```bash
+hl-stream --coins BTC,ETH --channels bbo --duration 4
+```
+
+```
+[15:55:53.665] BBO  BTC    bid=49908.0 (15.14416)  ask=49909.0 (2.17019)  spread=0.20 bps
+[15:55:53.823] BBO  BTC    bid=49908.0 (15.14416)  ask=49909.0 (2.17619)  spread=0.20 bps
+[15:55:53.823] BBO  ETH    bid=1597.9 (74.8499)  ask=1598.0 (173.2231)  spread=0.63 bps
+```
+
+Fast L2 book, 5m candles, and market-wide mids:
+
+```
+[15:56:10.725] L2   BTC    levels=5/5  topBid=49900.0  topAsk=49901.0
+[15:56:27.503] KLINE BTC    5m  o=49903.0  h=49909.0  l=49900.0  c=49900.0  v=1.79672
+[15:56:01.154] MIDS total=1548  BTC=49908.5  kPEPE=0.0038
+```
+
+Aliases resolved to canonical names (`HYPE/USDC` becomes `@107`), with spot contexts printed as `CTX` lines:
+
+```bash
+hl-stream --coins kPEPE,HYPE/USDC,xyz:TSLA --channels bbo,activeAssetCtx,allMids --duration 6
+```
+
+```
+[15:55:02.694] CTX  kPEPE  mark=0.003801  funding=-0.0000733642  oi=3877118648.0
+[15:55:02.727] CTX  @107   mark=69.534  mid=69.5345  vol24h=16410323.7909400053
+[15:55:02.825] CTX  xyz:TSLA mark=392.72  funding=0.00000625  oi=141869.416
+[15:55:03.493] BBO  kPEPE  bid=0.0038 (2162465.0)  ask=0.003801 (866190.0)  spread=2.63 bps
+[15:55:03.493] BBO  @107   bid=69.534 (28.03)  ask=69.535 (78.47)  spread=0.14 bps
+[15:55:04.561] BBO  xyz:TSLA bid=392.72 (4.787)  ask=392.74 (4.943)  spread=0.51 bps
+```
+
+NDJSON for one event per channel (long payloads shortened here with `...`):
+
+```bash
+hl-stream --coins BTC,ETH --channels bbo,l2Book,trades,activeAssetCtx,candle,allMids --json --limit 40
+```
+
+```json
+{"ts":1798386898967,"channel":"bbo","data":{"coin":"BTC","time":1798386898498,"bbo":[{"px":"49900.0","sz":"20.77902","n":71},{"px":"49901.0","sz":"0.66274","n":8}]}}
+{"ts":1798386898670,"channel":"l2Book","data":{"coin":"BTC","time":1798386897991,"levels":[[{"px":"49899.0","sz":"6.65933","n":23},{"px":"49898.0","sz":"8.99656","n":14},"..."],[{"px":"49901.0","sz":"0.0578","n":4},"..."]],"fast":true}}
+{"ts":1798386898716,"channel":"trades","data":[{"coin":"BTC","side":"A","px":"49890.0","sz":"0.00021","time":1798386878686,"hash":"0xc4bdbd6a...","tid":552579101910467,"users":["0x9f369b5b...","0x7609ff49..."]}]}
+{"ts":1798386898716,"channel":"activeAssetCtx","data":{"coin":"BTC","ctx":{"funding":"0.0000125","openInterest":"50721.3097","prevDayPx":"49366.0","dayNtlVlm":"1602661026.4328358173","premium":"-0.0001542746","oraclePx":"49911.0","markPx":"49891.0","midPx":"49900.0","impactPxs":["49899.0","49903.3"],"dayBaseVlm":"..."}}}
+{"ts":1798386898968,"channel":"candle","data":{"t":1798386840000,"T":1798386899999,"s":"ETH","i":"1m","o":"1598.5","c":"1597.6","h":"1598.5","l":"1597.3","v":"109.4034","n":71}}
+```
+
+Trade side is `B` for a buy and `A` for a sell. The first `trades` message after subscribing can contain recent trades from shortly before the subscription.
 
 ## jq recipes
 
@@ -172,12 +244,40 @@ setTimeout(() => stream.close(), 10_000);
 Exports:
 
 - `streamHyperliquidEvents(options)`: returns an `AsyncGenerator<WebsocketMessageEvent>` with `AbortSignal` support and automatic cleanup on `break` or abort.
-- `startHyperliquidStream(options)`: connects, subscribes, and returns `{ client, close }`. `client` is the underlying `WebsocketClient` if you need to add more subscriptions.
+- `startHyperliquidStream(options)`: connects, subscribes, and returns `{ client, close, coins }`. `client` is the underlying `WebsocketClient` if you need to add more subscriptions, and `coins` lists the canonical coin names that were subscribed.
 - `buildSubscriptions(coins, channels, options?)`: returns deduplicated, typed `WebsocketSubscription[]` without connecting.
+- `resolveCoinNames(client, coins)`: maps requested names to canonical Hyperliquid coin names and reports `unknownCoins`.
 - `VALID_CHANNELS`, `VALID_CANDLE_INTERVALS`, `isStreamChannel`, `isCandleInterval`.
 - Types `StreamChannel`, `StreamOptions`, `BuildSubscriptionsOptions`, `CandleInterval`, `WebsocketMessageEvent`, and `WebsocketSubscription`.
 
 Importing the package never starts the CLI.
+
+### Library options
+
+| Option | Used by | Default | Description |
+| --- | --- | --- | --- |
+| `coins` | both | required | Coin names, resolved to canonical names before subscribing |
+| `channels` | both | required | Any of `VALID_CHANNELS` |
+| `interval` | both | `1m` | Candle interval for the `candle` channel |
+| `testnet` | both | `false` | Connect to the Hyperliquid testnet WebSocket |
+| `fastL2` | both | `true` | Send `fast: true` on `l2Book` subscriptions (5 levels per side) |
+| `verbose` | both | `false` | Use the SDK default logger, which prints connection, reconnect, and heartbeat messages |
+| `signal` | both | none | `AbortSignal` that closes the stream when aborted |
+| `onEvent` | `startHyperliquidStream` | required | Called with each typed `WebsocketMessageEvent` |
+| `onError` | `startHyperliquidStream` | none | Called with WebSocket exceptions reported by the SDK |
+| `maxBufferSize` | `streamHyperliquidEvents` | `1000` | Maximum queued events while the consumer is busy; older events are dropped first |
+
+The CLI and library read no environment variables.
+
+## Reconnects and heartbeats
+
+Connection handling comes from the `@siebly/hyperliquid-api` `WebsocketClient`, using its defaults:
+
+- **Heartbeats:** the client sends a `{"method":"ping"}` message every 10 seconds. If no `pong` arrives within 1 second, the socket is closed and reconnected.
+- **Reconnects:** after a dropped connection, the client reconnects automatically with exponential backoff, starting at 500 ms and capped at 10 seconds.
+- **Resubscribing:** subscriptions are cached and sent again automatically after a reconnect, so streams resume without extra code.
+- **Gaps:** events that Hyperliquid published while the connection was down are not replayed. Consumers that need continuity should refresh state from the REST API after a reconnect.
+- **Logs:** reconnect and heartbeat messages are hidden unless `verbose: true` is set. WebSocket exceptions are still printed to stderr.
 
 ## Tests and live smoke check
 
@@ -192,8 +292,10 @@ npm run smoke
 
 ## Security
 
-- Public market data needs zero API keys, and this tool never asks for or reads a private key.
-- If you extend it with authenticated requests or order placement, use a dedicated Hyperliquid API wallet (agent wallet) rather than your main wallet key, keep keys out of source control, and grant only the minimum permissions needed for the capabilities you require.
+- Public market data needs zero API keys, and this tool never asks for or reads a private key or wallet address.
+- If you extend it with authenticated requests or order placement, test on testnet first (`--testnet` or `testnet: true`).
+- Use a dedicated Hyperliquid API wallet (agent wallet) rather than your main wallet key, and keep keys in environment variables or a secrets manager, never in source control or NDJSON logs.
+- Grant only the minimum permissions needed for the capabilities you require, and never grant withdrawal permission to a key or wallet used by a bot.
 - When the same bot also uses centralised exchange API keys, enforce strict IP whitelists on those keys and give them only the minimum permissions needed.
 
 See [SECURITY.md](./SECURITY.md) for reporting issues.
@@ -204,8 +306,12 @@ See [SECURITY.md](./SECURITY.md) for reporting issues.
 | --- | --- |
 | `Unknown channel(s)` | Channel names are case-sensitive: `bbo`, `l2Book`, `trades`, `activeAssetCtx`, `candle`, `allMids` |
 | `Unknown candle interval` | Valid intervals are `1m`, `3m`, `5m`, `15m`, `30m`, `1h`, `2h`, `4h`, `8h`, `12h`, `1d`, `3d`, `1w`, `1M` |
-| No output for a coin | Check the symbol is listed on Hyperliquid (perps use names like `BTC`, `HYPE`). Unknown coins receive no events |
+| No output for a coin | Check the symbol is listed on Hyperliquid (perps use names like `BTC`, `HYPE`). Unknown coins print `Unknown Hyperliquid coin(s)` on stderr and receive no events |
+| `allMids` preview misses a HIP-3 coin | The default `allMids` feed covers native perps and spot only, so HIP-3 names such as `xyz:TSLA` are not in it. Use `bbo` or `activeAssetCtx` for HIP-3 coins |
+| `WebSocket connection timed out` | The connection did not open within 10 seconds. Check outbound `wss://` access to Hyperliquid, then run the command again |
 | Quiet `trades` stream | Trades only arrive when fills happen; add `bbo` to confirm the connection is live |
+| Gaps after a network drop | The SDK reconnects and resubscribes, but missed events are not replayed |
+| Slow consumer misses events with `streamHyperliquidEvents` | The queue holds `maxBufferSize` events (default 1000) and drops the oldest first. Increase `maxBufferSize` or process events faster |
 | Connection errors behind a proxy or firewall | Outbound secure WebSocket traffic must be allowed. The SDK reconnects automatically once the network recovers |
 | `ERR_REQUIRE_ESM` | The package is ESM only. Use `import`, or `await import('hyperliquid-ws-stream')` from CommonJS |
 | Node version errors | Node.js 20 or newer is required |

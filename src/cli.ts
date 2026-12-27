@@ -235,6 +235,11 @@ export function formatEvent(
     return `[${ts}] CTX  ${coin.padEnd(6)} mark=${ctx.markPx}  funding=${ctx.funding}  oi=${ctx.openInterest}`;
   }
 
+  if (event.channel === 'activeSpotAssetCtx') {
+    const { coin, ctx } = event.data;
+    return `[${ts}] CTX  ${coin.padEnd(6)} mark=${ctx.markPx}  mid=${ctx.midPx ?? '-'}  vol24h=${ctx.dayNtlVlm}`;
+  }
+
   if (event.channel === 'candle') {
     const c = event.data;
     return `[${ts}] KLINE ${c.s.padEnd(6)} ${c.i.padEnd(3)} o=${c.o}  h=${c.h}  l=${c.l}  c=${c.c}  v=${c.v}`;
@@ -274,7 +279,7 @@ async function main() {
     durationTimer = setTimeout(finish, args.durationMs);
   }
 
-  await startHyperliquidStream({
+  const stream = await startHyperliquidStream({
     coins: args.coins,
     channels: args.channels,
     interval: args.interval,
@@ -291,7 +296,7 @@ async function main() {
           }) + '\n',
         );
       } else {
-        console.log(formatEvent(event, args.coins));
+        console.log(formatEvent(event, stream.coins));
       }
       count += 1;
       if (args.limit > 0 && count >= args.limit) {

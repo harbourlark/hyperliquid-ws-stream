@@ -97,7 +97,14 @@ export function buildSubscriptions(
       : (fastL2OrOptions.interval ?? '1m');
 
   const uniqueCoins = Array.from(
-    new Set(coins.map((c) => c.trim().toUpperCase()).filter(Boolean)),
+    new Set(
+      coins
+        .map((c) => c.trim())
+        .filter(Boolean)
+        // Upper-case plain lower-case input (btc -> BTC) but keep canonical
+        // mixed-case names such as kPEPE and HIP-3 dex prefixes such as xyz:TSLA.
+        .map((c) => (c === c.toLowerCase() ? c.toUpperCase() : c)),
+    ),
   );
   const uniqueChannels = Array.from(new Set(channels));
 
@@ -125,9 +132,35 @@ export function buildSubscriptions(
   return subs;
 }
 
+/**
+ * Map requested coin names to the canonical names Hyperliquid expects on the wire.
+ * Handles aliases such as KPEPE -> kPEPE, XYZ:TSLA -> xyz:TSLA and HYPE/USDC -> @107.
+ * Unknown names are kept as given and reported back; if metadata cannot be loaded,
+ * the requested names are used unchanged.
+ */
+export async function resolveCoinNames(
+  client: Pick<WebsocketClient, 'nameToCoin'>,
+  coins: readonly string[],
+): Promise<{ coins: string[]; unknownCoins: string[] }> {
+  const resolved: string[] = [];
+  const unknownCoins: string[] = [];
+  for (const coin of coins) {
+    try {
+      resolved.push(await client.nameToCoin(coin));
+    } catch (err) {
+      if (!(err instanceof RangeError)) {
+        return { coins: [...coins], unknownCoins: [] };
+      }
+      unknownCoins.push(coin);
+      resolved.push(coin);
+    }
+  }
+  return { coins: Array.from(new Set(resolved)), unknownCoins };
+}
+
 export async function startHyperliquidStream(
   options: StreamOptions,
-): Promise<{ close: () => void; client: WebsocketClient }> {
+): Promise<{ close: () => void; client: WebsocketClient; coins: string[] }> {
   if (options.signal?.aborted) {
     throw new Error('Stream aborted before connection started');
   }
@@ -159,13 +192,23 @@ export async function startHyperliquidStream(
     }
   });
 
-  const subs = buildSubscriptions(options.coins, options.channels, {
+  const requestedCoins = Array.from(
+    new Set(options.coins.map((c) => c.trim().toUpperCase()).filter(Boolean)),
+  );
+  const { coins, unknownCoins } = await resolveCoinNames(client, requestedCoins);
+  if (unknownCoins.length > 0) {
+    console.error(
+      `[hl-stream] Unknown Hyperliquid coin(s): ${unknownCoins.join(', ')}. Coin names are case-sensitive; check the spelling (for example kPEPE).`,
+    );
+  }
+
+  const subs = buildSubscriptions(coins, options.channels, {
     fastL2: options.fastL2 ?? true,
     interval: options.interval ?? '1m',
   });
   await client.subscribe(subs);
 
-  return { client, close };
+  return { client, close, coins };
 }
 
 export async function* streamHyperliquidEvents(

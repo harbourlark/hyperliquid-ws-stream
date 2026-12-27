@@ -11,7 +11,7 @@
 ```bash
 npm install
 npm run build
-node dist/cli.js --coin BTC --channel bbo
+node dist/cli.js --coins BTC --channels bbo
 ```
 
 ## Key Source Files
