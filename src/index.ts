@@ -12,13 +12,27 @@ export type {
   WebsocketSubscription,
 };
 
-export type StreamChannel =
+export type MarketStreamChannel =
   | 'bbo'
   | 'l2Book'
   | 'trades'
   | 'activeAssetCtx'
   | 'candle'
   | 'allMids';
+
+export const USER_CHANNELS = [
+  'userFills',
+  'orderUpdates',
+  'openOrders',
+  'clearinghouseState',
+  'allDexsClearinghouseState',
+  'spotState',
+  'userFundings',
+] as const satisfies readonly Extract<WebsocketSubscription, { user: string }>['type'][];
+
+export type UserStreamChannel = (typeof USER_CHANNELS)[number];
+
+export type StreamChannel = MarketStreamChannel | UserStreamChannel;
 
 export const VALID_CHANNELS: readonly StreamChannel[] = [
   'bbo',
@@ -27,7 +41,23 @@ export const VALID_CHANNELS: readonly StreamChannel[] = [
   'activeAssetCtx',
   'candle',
   'allMids',
+  ...USER_CHANNELS,
 ];
+
+const USER_CHANNEL_SET = new Set<string>(USER_CHANNELS);
+
+export function isUserStreamChannel(value: string): value is UserStreamChannel {
+  return USER_CHANNEL_SET.has(value);
+}
+
+/** Normalise a public Hyperliquid account address. The invalid value is never echoed. */
+export function normaliseUserAddress(user: string): string {
+  const value = user.trim();
+  if (!/^0x[0-9a-fA-F]{40}$/.test(value)) {
+    throw new TypeError('Invalid user address. Use a public address: 0x followed by 40 hexadecimal characters.');
+  }
+  return value.toLowerCase();
+}
 
 export const VALID_CANDLE_INTERVALS: readonly CandleInterval[] = [
   '1m',
@@ -60,10 +90,16 @@ export function isCandleInterval(value: string): value is CandleInterval {
 export interface BuildSubscriptionsOptions {
   fastL2?: boolean;
   interval?: CandleInterval;
+  /** Public address of the account, sub-account or vault to watch. Required by account channels. */
+  user?: string;
+  /** HIP-3 builder DEX for openOrders and clearinghouseState. Defaults to the main perp DEX. */
+  dex?: string;
 }
 
 export interface StreamOptions {
   coins: string[];
+  user?: string;
+  dex?: string;
   channels: StreamChannel[];
   interval?: CandleInterval;
   testnet?: boolean;
@@ -72,6 +108,8 @@ export interface StreamOptions {
   signal?: AbortSignal;
   onEvent: (event: WebsocketMessageEvent) => void;
   onError?: (err: unknown) => void;
+  /** Called with canonical coin names after resolution and before any events are delivered. */
+  onCoinsResolved?: (coins: readonly string[]) => void;
 }
 
 const silentLogger: DefaultLogger = {
@@ -96,6 +134,40 @@ export function buildSubscriptions(
       ? '1m'
       : (fastL2OrOptions.interval ?? '1m');
 
+  const options = typeof fastL2OrOptions === 'boolean' ? {} : fastL2OrOptions;
+  const uniqueChannels = Array.from(new Set(channels));
+  const accountSubs: WebsocketSubscription[] = [];
+  const accountChannels = uniqueChannels.filter(isUserStreamChannel);
+  if (accountChannels.length > 0) {
+    if (options.user === undefined) {
+      throw new TypeError(
+        `Account channel(s) ${accountChannels.join(', ')} require a public user address (--user).`,
+      );
+    }
+    const user = normaliseUserAddress(options.user);
+    const dex = options.dex?.trim();
+    if (dex === '') {
+      throw new TypeError('DEX name must not be empty.');
+    }
+    for (const type of accountChannels) {
+      if ((type === 'openOrders' || type === 'clearinghouseState') && dex !== undefined) {
+        accountSubs.push({ type, user, dex });
+      } else {
+        accountSubs.push({ type, user });
+      }
+    }
+  } else if (options.user !== undefined) {
+    throw new TypeError(
+      `A user address was provided, but no account channel was selected. Account channels: ${USER_CHANNELS.join(', ')}.`,
+    );
+  }
+  if (
+    options.dex !== undefined &&
+    !accountChannels.some((c) => c === 'openOrders' || c === 'clearinghouseState')
+  ) {
+    throw new TypeError('DEX selection applies only to openOrders and clearinghouseState.');
+  }
+
   const uniqueCoins = Array.from(
     new Set(
       coins
@@ -106,9 +178,7 @@ export function buildSubscriptions(
         .map((c) => (c === c.toLowerCase() ? c.toUpperCase() : c)),
     ),
   );
-  const uniqueChannels = Array.from(new Set(channels));
-
-  const subs: WebsocketSubscription[] = [];
+  const subs: WebsocketSubscription[] = [...accountSubs];
   if (uniqueChannels.includes('allMids')) {
     subs.push({ type: 'allMids' });
   }
@@ -165,6 +235,15 @@ export async function startHyperliquidStream(
     throw new Error('Stream aborted before connection started');
   }
 
+  // Reject invalid account options before creating a client or loading metadata.
+  buildSubscriptions([], options.channels, {
+    user: options.user,
+    dex: options.dex,
+  });
+  const needsCoins =
+    options.channels.length === 0 ||
+    options.channels.some((channel) => !isUserStreamChannel(channel));
+
   const client = new WebsocketClient(
     { testnet: options.testnet ?? false },
     options.verbose ? undefined : silentLogger,
@@ -192,9 +271,11 @@ export async function startHyperliquidStream(
     }
   });
 
-  const requestedCoins = Array.from(
-    new Set(options.coins.map((c) => c.trim().toUpperCase()).filter(Boolean)),
-  );
+  const requestedCoins = needsCoins
+    ? Array.from(
+        new Set(options.coins.map((c) => c.trim().toUpperCase()).filter(Boolean)),
+      )
+    : [];
   const { coins, unknownCoins } = await resolveCoinNames(client, requestedCoins);
   if (unknownCoins.length > 0) {
     console.error(
@@ -202,11 +283,27 @@ export async function startHyperliquidStream(
     );
   }
 
+  if (closed) {
+    return { client, close, coins };
+  }
+
   const subs = buildSubscriptions(coins, options.channels, {
     fastL2: options.fastL2 ?? true,
     interval: options.interval ?? '1m',
+    user: options.user,
+    dex: options.dex,
   });
-  await client.subscribe(subs);
+  try {
+    options.onCoinsResolved?.(coins);
+    await client.subscribe(subs);
+  } catch (err) {
+    close();
+    throw err;
+  }
+  // A cancellation during subscribe must also close a connection opened meanwhile.
+  if (closed) {
+    client.closeAll();
+  }
 
   return { client, close, coins };
 }
@@ -235,17 +332,23 @@ export async function* streamHyperliquidEvents(
   }
   options.signal?.addEventListener('abort', onAbort, { once: true });
 
-  const stream = await startHyperliquidStream({
-    ...options,
-    onEvent: (event) => {
-      if (done) return;
-      if (queue.length >= maxBufferSize) {
-        queue.shift();
-      }
-      queue.push(event);
-      wake();
-    },
-  });
+  let stream: Awaited<ReturnType<typeof startHyperliquidStream>>;
+  try {
+    stream = await startHyperliquidStream({
+      ...options,
+      onEvent: (event) => {
+        if (done) return;
+        if (queue.length >= maxBufferSize) {
+          queue.shift();
+        }
+        queue.push(event);
+        wake();
+      },
+    });
+  } catch (err) {
+    options.signal?.removeEventListener('abort', onAbort);
+    throw err;
+  }
 
   try {
     while (!done) {

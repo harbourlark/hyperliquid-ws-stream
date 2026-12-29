@@ -64,7 +64,9 @@ Flags accept either `--flag value` or `--flag=value`.
 | Flag | Default | Description |
 | --- | --- | --- |
 | `--coins <list>` | `BTC,ETH,SOL` | Comma-separated coin symbols, deduplicated automatically. Plain lower-case input is upper-cased (`btc` becomes `BTC`); names are then resolved to canonical Hyperliquid names (see [Coin names](#coin-names)) |
-| `--channels <list>` | `bbo,trades` | Any of `bbo`, `l2Book`, `trades`, `activeAssetCtx`, `candle`, `allMids`. Unknown names exit with code 2 |
+| `--channels <list>` | `bbo,trades` | Any of `bbo`, `l2Book`, `trades`, `activeAssetCtx`, `candle`, `allMids`, or the [account channels](#stream-hyperliquid-account-fills-orders-and-positions). Unknown names exit with code 2 |
+| `--user <address>` | none | Public address of a Hyperliquid account, sub-account or vault. Without `--channels`, streams `userFills`, `orderUpdates`, `openOrders`, `clearinghouseState` and `spotState` |
+| `--dex <name>` | main perp DEX | HIP-3 builder DEX for `openOrders` and `clearinghouseState`, for example `xyz` |
 | `--interval <iv>` | `1m` | Candle interval for `candle` (`1m`, `3m`, `5m`, `15m`, `30m`, `1h`, `2h`, `4h`, `8h`, `12h`, `1d`, `3d`, `1w`, `1M`) |
 | `--json` | off | Emit one JSON object per event (NDJSON) |
 | `--testnet` | off | Connect to Hyperliquid testnet instead of mainnet |
@@ -105,6 +107,70 @@ Spot markets subscribed with `activeAssetCtx` publish their updates on the `acti
 | `allMids` | `{ type: 'allMids' }` | market-wide mid prices (sent once, previews your `--coins`) |
 
 One subscription is sent per coin per per-coin channel, and once globally for `allMids`. A single `trades` event can contain several trades; `--limit` counts events, not trades.
+
+## Stream Hyperliquid account fills, orders and positions
+
+Watch live Hyperliquid account activity using only a public address. Hyperliquid account data is public, so no private key or API wallet is needed. See [Quick start](#quick-start) to build from source.
+
+```bash
+# Default account view: fills, order updates, open orders, perp positions and spot balances
+node dist/cli.js --user YOUR_PUBLIC_ADDRESS
+
+# Stream positions across the main perp DEX and every HIP-3 builder DEX
+node dist/cli.js --user YOUR_PUBLIC_ADDRESS --channels allDexsClearinghouseState
+
+# Open orders and positions on one HIP-3 builder DEX
+node dist/cli.js --user YOUR_PUBLIC_ADDRESS --channels openOrders,clearinghouseState --dex xyz
+
+# Record fills alongside BTC best bid and ask as NDJSON
+node dist/cli.js --user YOUR_PUBLIC_ADDRESS --channels userFills,bbo --coins BTC --json > account.ndjson
+
+# Only new fills, excluding the initial snapshot
+node dist/cli.js --user YOUR_PUBLIC_ADDRESS --channels userFills --json \
+  | jq -c 'select(.channel == "userFills" and .data.isSnapshot != true) | .data.fills[]'
+```
+
+| Channel | Subscription sent | Pretty output |
+| --- | --- | --- |
+| `userFills` | `{ type: 'userFills', user }` | initial snapshot count, then one line per fill with side, price, size, direction and order ID |
+| `orderUpdates` | `{ type: 'orderUpdates', user }` | order status (for example `open`, `filled`, `canceled`), side, limit price, size and order ID |
+| `openOrders` | `{ type: 'openOrders', user, dex? }` | open order count and up to the first 10 orders |
+| `clearinghouseState` | `{ type: 'clearinghouseState', user, dex? }` | account value, margin used and open perp positions |
+| `allDexsClearinghouseState` | `{ type: 'allDexsClearinghouseState', user }` | the main perp DEX and each HIP-3 DEX that has positions or a non-zero account value |
+| `spotState` | `{ type: 'spotState', user }` | spot token balances and amounts on hold |
+| `userFundings` | `{ type: 'userFundings', user }` | initial snapshot count, then each funding payment |
+
+Each account channel sends one subscription, regardless of the number of coins. Account channels always return the whole account; `--coins` filters only market channels, so filter account NDJSON with `jq` if needed. `--dex` affects only `openOrders` and `clearinghouseState`. Use the main account, sub-account or vault address, not an API wallet address.
+
+NDJSON output always contains the complete payload, including the initial snapshots of `userFills` and `userFundings`. Terminal output summarises those snapshots to keep it readable.
+
+In TypeScript:
+
+```ts
+import { streamHyperliquidEvents } from 'hyperliquid-ws-stream';
+
+const user = process.env.HYPERLIQUID_ACCOUNT_ADDRESS;
+if (!user) throw new Error('Set HYPERLIQUID_ACCOUNT_ADDRESS to a public account address');
+
+const controller = new AbortController();
+setTimeout(() => controller.abort(), 30_000);
+
+for await (const event of streamHyperliquidEvents({
+  coins: [],
+  user,
+  channels: ['userFills', 'orderUpdates', 'clearinghouseState'],
+  signal: controller.signal,
+})) {
+  if (event.channel === 'userFills' && !event.data.isSnapshot) {
+    for (const fill of event.data.fills) {
+      console.log(fill.coin, fill.side, fill.px, fill.sz);
+    }
+  }
+  if (event.channel === 'clearinghouseState') {
+    console.log(event.data.clearinghouseState.assetPositions);
+  }
+}
+```
 
 ## Output modes
 
@@ -247,7 +313,7 @@ Exports:
 - `startHyperliquidStream(options)`: connects, subscribes, and returns `{ client, close, coins }`. `client` is the underlying `WebsocketClient` if you need to add more subscriptions, and `coins` lists the canonical coin names that were subscribed.
 - `buildSubscriptions(coins, channels, options?)`: returns deduplicated, typed `WebsocketSubscription[]` without connecting.
 - `resolveCoinNames(client, coins)`: maps requested names to canonical Hyperliquid coin names and reports `unknownCoins`.
-- `VALID_CHANNELS`, `VALID_CANDLE_INTERVALS`, `isStreamChannel`, `isCandleInterval`.
+- `VALID_CHANNELS`, `USER_CHANNELS`, `VALID_CANDLE_INTERVALS`, `isStreamChannel`, `isUserStreamChannel`, `isCandleInterval`, `normaliseUserAddress`.
 - Types `StreamChannel`, `StreamOptions`, `BuildSubscriptionsOptions`, `CandleInterval`, `WebsocketMessageEvent`, and `WebsocketSubscription`.
 
 Importing the package never starts the CLI.
@@ -258,6 +324,9 @@ Importing the package never starts the CLI.
 | --- | --- | --- | --- |
 | `coins` | both | required | Coin names, resolved to canonical names before subscribing |
 | `channels` | both | required | Any of `VALID_CHANNELS` |
+| `user` | both | none | Public account address; required when `channels` includes an account channel |
+| `dex` | both | main perp DEX | HIP-3 builder DEX for `openOrders` and `clearinghouseState` |
+| `onCoinsResolved` | both | none | Callback receiving canonical coin names before the first event |
 | `interval` | both | `1m` | Candle interval for the `candle` channel |
 | `testnet` | both | `false` | Connect to the Hyperliquid testnet WebSocket |
 | `fastL2` | both | `true` | Send `fast: true` on `l2Book` subscriptions (5 levels per side) |
@@ -267,7 +336,7 @@ Importing the package never starts the CLI.
 | `onError` | `startHyperliquidStream` | none | Called with WebSocket exceptions reported by the SDK |
 | `maxBufferSize` | `streamHyperliquidEvents` | `1000` | Maximum queued events while the consumer is busy; older events are dropped first |
 
-The CLI and library read no environment variables.
+The CLI and library read no environment variables. The account example above reads one only to pass it to the library.
 
 ## Reconnects and heartbeats
 
@@ -292,7 +361,7 @@ npm run smoke
 
 ## Security
 
-- Public market data needs zero API keys, and this tool never asks for or reads a private key or wallet address.
+- Public market data and account streams need zero API keys. This tool never asks for or reads a private key. Pass only a public account address to `--user`, and protect saved account output if you prefer not to share that address.
 - If you extend it with authenticated requests or order placement, test on testnet first (`--testnet` or `testnet: true`).
 - Use a dedicated Hyperliquid API wallet (agent wallet) rather than your main wallet key, and keep keys in environment variables or a secrets manager, never in source control or NDJSON logs.
 - Grant only the minimum permissions needed for the capabilities you require, and never grant withdrawal permission to a key or wallet used by a bot.
@@ -304,11 +373,12 @@ See [SECURITY.md](./SECURITY.md) for reporting issues.
 
 | Symptom | Fix |
 | --- | --- |
-| `Unknown channel(s)` | Channel names are case-sensitive: `bbo`, `l2Book`, `trades`, `activeAssetCtx`, `candle`, `allMids` |
+| `Unknown channel(s)` | Channel names are case-sensitive: `bbo`, `l2Book`, `trades`, `activeAssetCtx`, `candle`, `allMids`, and the account channels listed above |
 | `Unknown candle interval` | Valid intervals are `1m`, `3m`, `5m`, `15m`, `30m`, `1h`, `2h`, `4h`, `8h`, `12h`, `1d`, `3d`, `1w`, `1M` |
 | No output for a coin | Check the symbol is listed on Hyperliquid (perps use names like `BTC`, `HYPE`). Unknown coins print `Unknown Hyperliquid coin(s)` on stderr and receive no events |
 | `allMids` preview misses a HIP-3 coin | The default `allMids` feed covers native perps and spot only, so HIP-3 names such as `xyz:TSLA` are not in it. Use `bbo` or `activeAssetCtx` for HIP-3 coins |
 | `WebSocket connection timed out` | The connection did not open within 10 seconds. Check outbound `wss://` access to Hyperliquid, then run the command again |
+| Quiet `orderUpdates` stream | Order updates arrive only when an order is placed, filled or cancelled. Add `openOrders` to receive the current state immediately |
 | Quiet `trades` stream | Trades only arrive when fills happen; add `bbo` to confirm the connection is live |
 | Gaps after a network drop | The SDK reconnects and resubscribes, but missed events are not replayed |
 | Slow consumer misses events with `streamHyperliquidEvents` | The queue holds `maxBufferSize` events (default 1000) and drops the oldest first. Increase `maxBufferSize` or process events faster |

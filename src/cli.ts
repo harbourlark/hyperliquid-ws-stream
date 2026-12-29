@@ -3,9 +3,13 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import type { CandleInterval, WebsocketMessageEvent } from '@siebly/hyperliquid-api';
 import {
+  buildSubscriptions,
   isCandleInterval,
   isStreamChannel,
+  isUserStreamChannel,
+  normaliseUserAddress,
   startHyperliquidStream,
+  USER_CHANNELS,
   VALID_CANDLE_INTERVALS,
   VALID_CHANNELS,
   type StreamChannel,
@@ -20,6 +24,8 @@ export class CliUsageError extends Error {
 
 export interface ParsedCliArgs {
   coins: string[];
+  user?: string;
+  dex?: string;
   channels: StreamChannel[];
   interval: CandleInterval;
   json: boolean;
@@ -52,6 +58,9 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
   let coins = ['BTC', 'ETH', 'SOL'];
   let channels: StreamChannel[] = ['bbo', 'trades'];
   let interval: CandleInterval = '1m';
+  let user: string | undefined;
+  let dex: string | undefined;
+  let channelsExplicit = false;
   let json = false;
   let testnet = false;
   let fastL2 = true;
@@ -106,6 +115,17 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
         );
       }
       channels = Array.from(new Set(requested.filter(isStreamChannel)));
+      channelsExplicit = true;
+    } else if (flag === '--user') {
+      try {
+        user = normaliseUserAddress(takeValue('--user'));
+      } catch (err) {
+        if (err instanceof TypeError) throw new CliUsageError(`--user: ${err.message}`);
+        throw err;
+      }
+    } else if (flag === '--dex') {
+      dex = takeValue('--dex').trim();
+      if (!dex) throw new CliUsageError('Missing value for --dex');
     } else if (flag === '--interval') {
       const value = takeValue('--interval').trim();
       if (!isCandleInterval(value)) {
@@ -143,9 +163,24 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
     }
   }
 
+  if (user !== undefined && !channelsExplicit) {
+    channels = ['userFills', 'orderUpdates', 'openOrders', 'clearinghouseState', 'spotState'];
+  }
+  try {
+    buildSubscriptions([], channels, { user, dex });
+  } catch (err) {
+    if (err instanceof TypeError) throw new CliUsageError(err.message);
+    throw err;
+  }
+  if (channels.every(isUserStreamChannel)) {
+    coins = [];
+  }
+
   return {
     coins,
     channels,
+    user,
+    dex,
     interval,
     json,
     testnet,
@@ -164,7 +199,11 @@ Stream live Hyperliquid WebSocket market data with no API key required.
 
 Options:
   --coins <list>      Comma-separated coin symbols (default: BTC,ETH,SOL)
-  --channels <list>   bbo, l2Book, trades, activeAssetCtx, candle, allMids (default: bbo,trades)
+  --channels <list>   Market: bbo, l2Book, trades, activeAssetCtx, candle, allMids (default: bbo,trades)
+                      Account: ${USER_CHANNELS.join(', ')}
+  --user <address>    Watch a public account address (default channels with --user:
+                      userFills,orderUpdates,openOrders,clearinghouseState,spotState)
+  --dex <name>        HIP-3 builder DEX for openOrders and clearinghouseState (for example xyz)
   --interval <iv>     Candle interval when using candle channel (default: 1m)
   --json              Emit one JSON object per event (NDJSON)
   --testnet           Connect to Hyperliquid testnet
@@ -256,6 +295,85 @@ export function formatEvent(
     return `[${ts}] MIDS total=${total}${preview ? `  ${preview}` : ''}`;
   }
 
+  const side = (value: 'A' | 'B') => (value === 'B' ? 'BUY ' : 'SELL');
+
+  if (event.channel === 'userFills') {
+    const { fills, isSnapshot } = event.data;
+    if (isSnapshot) {
+      return `[${ts}] FILLS snapshot count=${fills.length}`;
+    }
+    if (fills.length === 0) return `[${ts}] FILLS count=0`;
+    return fills
+      .map(
+        (f) =>
+          `[${ts}] FILL ${f.coin.padEnd(6)} ${side(f.side)} px=${f.px}  sz=${f.sz}  dir=${f.dir}  oid=${f.oid}`,
+      )
+      .join('\n');
+  }
+
+  if (event.channel === 'orderUpdates') {
+    if (event.data.length === 0) return `[${ts}] ORDERS updates=0`;
+    return event.data
+      .map(
+        ({ order, status }) =>
+          `[${ts}] ORDER ${order.coin.padEnd(6)} ${status} ${side(order.side)} px=${order.limitPx}  sz=${order.sz}  oid=${order.oid}`,
+      )
+      .join('\n');
+  }
+
+  if (event.channel === 'openOrders') {
+    const { orders, dex } = event.data;
+    const preview = orders
+      .slice(0, 10)
+      .map((o) => `${o.coin} ${side(o.side).trim()} ${o.sz}@${o.limitPx} (oid=${o.oid})`)
+      .join('; ');
+    return `[${ts}] OPEN dex=${dex || 'main'} count=${orders.length}${preview ? '  ' + preview : ''}${orders.length > 10 ? '; ...' : ''}`;
+  }
+
+  if (event.channel === 'clearinghouseState' || event.channel === 'allDexsClearinghouseState') {
+    const states =
+      event.channel === 'clearinghouseState'
+        ? [[event.data.dex, event.data.clearinghouseState] as const]
+        : event.data.clearinghouseStates;
+    const visible =
+      event.channel === 'allDexsClearinghouseState'
+        ? states.filter(
+            ([dex, state]) =>
+              !dex || state.assetPositions.length > 0 || Number(state.marginSummary.accountValue) !== 0,
+          )
+        : states;
+    const lines = visible.map(([dex, state]) => {
+      const positions = state.assetPositions
+        .map(
+          ({ position: p }) =>
+            `${p.coin}=${p.szi}@${p.entryPx ?? '-'} (unrealised PnL=${p.unrealizedPnl})`,
+        )
+        .join('; ');
+      return `[${ts}] POSITIONS dex=${dex || 'main'} accountValue=${state.marginSummary.accountValue} marginUsed=${state.marginSummary.totalMarginUsed}${positions ? '  ' + positions : '  no positions'}`;
+    });
+    return lines.length > 0 ? lines.join('\n') : `[${ts}] POSITIONS no active accounts`;
+  }
+
+  if (event.channel === 'spotState') {
+    const balances = event.data.spotState.balances
+      .map((b) => `${b.coin}=${b.total} (hold=${b.hold})`)
+      .join('  ');
+    return `[${ts}] SPOT${balances ? ' ' + balances : ' no balances'}`;
+  }
+
+  if (event.channel === 'userFundings') {
+    const { fundings, isSnapshot } = event.data;
+    if (isSnapshot || fundings.length === 0) {
+      return `[${ts}] FUNDING ${isSnapshot ? 'snapshot ' : ''}count=${fundings.length}`;
+    }
+    return fundings
+      .map(
+        (f) =>
+          `[${ts}] FUNDING ${f.coin.padEnd(6)} rate=${f.fundingRate}  position=${f.szi}  usdc=${f.usdc}`,
+      )
+      .join('\n');
+  }
+
   return `[${ts}] ${event.channel}`;
 }
 
@@ -265,6 +383,7 @@ async function main() {
   let count = 0;
   let durationTimer: NodeJS.Timeout | undefined;
   let exiting = false;
+  let resolvedCoins: readonly string[] = [];
 
   const finish = () => {
     if (exiting) return;
@@ -279,9 +398,15 @@ async function main() {
     durationTimer = setTimeout(finish, args.durationMs);
   }
 
-  const stream = await startHyperliquidStream({
+  const onSignal = () => finish();
+  process.on('SIGINT', onSignal);
+  process.on('SIGTERM', onSignal);
+
+  await startHyperliquidStream({
     coins: args.coins,
     channels: args.channels,
+    user: args.user,
+    dex: args.dex,
     interval: args.interval,
     testnet: args.testnet,
     fastL2: args.fastL2,
@@ -296,20 +421,20 @@ async function main() {
           }) + '\n',
         );
       } else {
-        console.log(formatEvent(event, stream.coins));
+        console.log(formatEvent(event, resolvedCoins));
       }
       count += 1;
       if (args.limit > 0 && count >= args.limit) {
         finish();
       }
     },
+    onCoinsResolved: (coins) => {
+      resolvedCoins = coins;
+    },
     onError: (err) => {
       console.error('[hl-stream] WebSocket error:', err);
     },
   });
-
-  process.on('SIGINT', finish);
-  process.on('SIGTERM', finish);
 }
 
 function isMainModule(): boolean {

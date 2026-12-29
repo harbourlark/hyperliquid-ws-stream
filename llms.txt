@@ -14,6 +14,10 @@ npm run build
 node dist/cli.js --coins BTC --channels bbo
 ```
 
+## Account streams
+
+Pass `--user <public address>` to the CLI, or `user` to the library, to stream Hyperliquid fills, orders, positions, spot balances and funding payments without a private key. Use `--dex <name>` for open orders and positions on a HIP-3 builder DEX.
+
 ## Key Source Files
 
 - `src/index.ts`: Typed `AsyncIterable` stream builders using `@siebly/hyperliquid-api` `WebsocketClient` and `WebsocketMessageEvent`

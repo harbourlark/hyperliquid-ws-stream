@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Added read-only account streams by public address (`--user` or the library `user` option): `userFills`, `orderUpdates`, `openOrders`, `clearinghouseState`, `allDexsClearinghouseState`, `spotState` and `userFundings`, with optional HIP-3 DEX selection via `--dex`. Account channels can be combined with market channels.
+- Fixed: terminal output no longer drops events that arrive before the start-up promise resolves. Added the `onCoinsResolved` callback. The CLI now handles SIGINT and SIGTERM during start-up as well.
+- Fixed: aborting during start-up no longer opens or leaves open a WebSocket connection, and a failed start-up closes the client.
+
+
 ## 0.2.0
 
 - Added `candle` (with configurable `--interval`, default `1m`) and market-wide `allMids` WebSocket channels.
