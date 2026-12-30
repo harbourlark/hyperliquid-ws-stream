@@ -369,3 +369,15 @@ export async function* streamHyperliquidEvents(
     stream.close();
   }
 }
+
+export {
+  createStreamRecorder,
+  createTradeFilter,
+  readRecordedStream,
+  type RecordedStreamEvent,
+  type ReplayOptions,
+  type StreamRecorder,
+  type StreamRecorderOptions,
+  type TradeFilter,
+  type TradeFilterOptions,
+} from './recording.js';

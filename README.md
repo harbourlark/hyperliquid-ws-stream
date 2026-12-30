@@ -71,6 +71,14 @@ Flags accept either `--flag value` or `--flag=value`.
 | `--json` | off | Emit one JSON object per event (NDJSON) |
 | `--testnet` | off | Connect to Hyperliquid testnet instead of mainnet |
 | `--no-fast` | off | Disable `fast: true` on `l2Book` subscriptions |
+| `--record <file>` | off | Record emitted events to a new NDJSON file. Use a `.gz` suffix for gzip compression |
+| `--rotate-mb <n>` | off | Rotate the recording into numbered files when it would exceed this size in MiB |
+| `--replay <files>` | off | Replay one or more comma-separated recordings offline |
+| `--speed <n>` | `0` | Replay speed: `0` immediate, `1` original timing, `2` twice as fast |
+| `--skip-invalid` | off | Warn about and skip malformed lines during replay |
+| `--min-trade-notional <n>` | off | Keep public trades whose price multiplied by size is at least this value |
+| `--trade-side <side>` | both | Keep public trades where the taker was `buy` or `sell` |
+| `--dedupe-trades` | off | Drop repeated public trades, remembering the latest 20,000 trades |
 | `--limit <n>` | `0` (unlimited) | Exit with code 0 after `n` WebSocket events |
 | `--duration <sec>` | `0` (unlimited) | Exit with code 0 after `sec` seconds (flushes stdout cleanly) |
 | `-v, --version` | | Print the package version |
@@ -187,6 +195,42 @@ NDJSON (`--json`), one line per event:
 ```
 
 `ts` is the local receive time in milliseconds; `data` is the payload exactly as typed by `@siebly/hyperliquid-api`.
+
+## Record, filter and replay streams
+
+Record live Hyperliquid, Spot or HIP-3 market data and replay it offline:
+
+```sh
+hl-stream --coins BTC,ETH,xyz:TSLA --channels bbo,trades --record capture.ndjson --rotate-mb 50 --duration 60
+hl-stream --replay capture.ndjson --json
+hl-stream --replay capture.ndjson --channels trades --coins BTC --trade-side buy --min-trade-notional 10000 --speed 2
+
+# Compressed recording
+hl-stream --coins HYPE --channels l2Book --record hype.ndjson.gz --duration 60
+hl-stream --replay hype.ndjson.gz --json
+```
+
+Recording creates a new file readable only by its owner and refuses to overwrite an existing file. Rotated files are numbered before the extension, for example `capture.1.ndjson`. Pass several rotated files to `--replay`, separated by commas, to play them in sequence. A single event larger than the rotation size is kept intact in its own file.
+
+Replay also reads NDJSON previously saved from `--json` output. Filter by `--channels` or `--coins`; replaying all channels includes account events. Coin filtering changes public market events and leaves account events intact. Malformed lines stop replay with the file name and line number unless you add `--skip-invalid`.
+
+Trade filters apply to both live output and recordings. They remove individual public trades and drop trade events when no trades remain. Other channels are unchanged.
+
+In a library, use `createStreamRecorder()`, `readRecordedStream()` and `createTradeFilter()`:
+
+```ts
+import { readRecordedStream, createTradeFilter } from 'hyperliquid-ws-stream';
+
+const filter = createTradeFilter({ minTradeNotional: 10_000, dedupeTrades: true });
+for await (const event of readRecordedStream('capture.ndjson', { channels: ['trades'] })) {
+  const filtered = filter.filter(event);
+  if (filtered) console.log(filtered);
+}
+```
+
+Account recordings can contain private information about trading activity. Keep them out of version control. No API key is needed for these public streams; if your application also uses API keys, give them the minimum permissions required and use strict IP whitelists.
+
+Learn more in the [Hyperliquid WebSocket API guide](https://docs.siebly.com/hyperliquid/guides/websockets.html) and at [Siebly](https://siebly.io/).
 
 ## Example output
 

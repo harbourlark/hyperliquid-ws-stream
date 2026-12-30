@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added recording with file rotation and gzip compression (`--record`, `--rotate-mb`), offline replay with speed and market filters (`--replay`, `--speed`), and public trade filters (`--min-trade-notional`, `--trade-side`, `--dedupe-trades`). These features are also available as library functions.
+
 - Added read-only account streams by public address (`--user` or the library `user` option): `userFills`, `orderUpdates`, `openOrders`, `clearinghouseState`, `allDexsClearinghouseState`, `spotState` and `userFundings`, with optional HIP-3 DEX selection via `--dex`. Account channels can be combined with market channels.
 - Fixed: terminal output no longer drops events that arrive before the start-up promise resolves. Added the `onCoinsResolved` callback. The CLI now handles SIGINT and SIGTERM during start-up as well.
 - Fixed: aborting during start-up no longer opens or leaves open a WebSocket connection, and a failed start-up closes the client.

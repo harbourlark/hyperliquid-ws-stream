@@ -3,6 +3,12 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import type { CandleInterval, WebsocketMessageEvent } from '@siebly/hyperliquid-api';
 import {
+  createStreamRecorder,
+  createTradeFilter,
+  readRecordedStream,
+  type StreamRecorder,
+} from './recording.js';
+import {
   buildSubscriptions,
   isCandleInterval,
   isStreamChannel,
@@ -35,6 +41,16 @@ export interface ParsedCliArgs {
   durationMs: number;
   showHelp: boolean;
   showVersion: boolean;
+  record?: string;
+  rotateBytes?: number;
+  replay?: string[];
+  replaySpeed?: number;
+  skipInvalid?: boolean;
+  coinsExplicit?: boolean;
+  channelsExplicit?: boolean;
+  minTradeNotional?: number;
+  tradeSide?: 'buy' | 'sell';
+  dedupeTrades?: boolean;
 }
 
 function readVersion(): string {
@@ -68,6 +84,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
   let durationMs = 0;
   let showHelp = false;
   let showVersion = false;
+  const extra: Partial<ParsedCliArgs> = {};
 
   for (let i = 0; i < argv.length; i++) {
     const raw = argv[i];
@@ -87,6 +104,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
     };
 
     if (flag === '--coins') {
+      extra.coinsExplicit = true;
       const value = takeValue('--coins');
       coins = Array.from(
         new Set(
@@ -154,6 +172,39 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
         throw new CliUsageError(`Invalid --duration value: ${value}. Must be a positive number of seconds.`);
       }
       durationMs = Math.round(parsed * 1000);
+    } else if (flag === '--record') {
+      extra.record = takeValue(flag);
+    } else if (flag === '--rotate-mb') {
+      const n = Number(takeValue(flag));
+      if (!Number.isFinite(n) || n <= 0) {
+        throw new CliUsageError('--rotate-mb must be a positive number.');
+      }
+      extra.rotateBytes = n * 1024 * 1024;
+    } else if (flag === '--replay') {
+      extra.replay = takeValue(flag).split(',');
+      if (extra.replay.some((file) => !file.trim())) {
+        throw new CliUsageError('--replay requires one or more recording files.');
+      }
+    } else if (flag === '--speed') {
+      extra.replaySpeed = Number(takeValue(flag));
+      if (!Number.isFinite(extra.replaySpeed) || extra.replaySpeed < 0) {
+        throw new CliUsageError('--speed must be zero (immediate) or a positive number.');
+      }
+    } else if (flag === '--skip-invalid') {
+      extra.skipInvalid = true;
+    } else if (flag === '--min-trade-notional') {
+      extra.minTradeNotional = Number(takeValue(flag));
+      if (!Number.isFinite(extra.minTradeNotional) || extra.minTradeNotional < 0) {
+        throw new CliUsageError('--min-trade-notional must be zero or a positive number.');
+      }
+    } else if (flag === '--trade-side') {
+      const side = takeValue(flag);
+      if (side !== 'buy' && side !== 'sell') {
+        throw new CliUsageError('--trade-side must be buy or sell.');
+      }
+      extra.tradeSide = side;
+    } else if (flag === '--dedupe-trades') {
+      extra.dedupeTrades = true;
     } else if (flag === '--version' || flag === '-v') {
       showVersion = true;
     } else if (flag === '--help' || flag === '-h') {
@@ -163,16 +214,38 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
     }
   }
 
+  if (extra.rotateBytes !== undefined && extra.record === undefined) {
+    throw new CliUsageError('--rotate-mb requires --record.');
+  }
+  if (extra.replay) {
+    if (extra.record !== undefined) {
+      throw new CliUsageError('--record and --replay cannot be combined.');
+    }
+    if (user !== undefined || dex !== undefined || testnet) {
+      throw new CliUsageError('--user, --dex and --testnet apply only to live streams.');
+    }
+    extra.channelsExplicit = channelsExplicit;
+    if (!channelsExplicit) channels = [...VALID_CHANNELS];
+  } else if (extra.replaySpeed !== undefined || extra.skipInvalid) {
+    throw new CliUsageError('--speed and --skip-invalid require --replay.');
+  }
+
   if (user !== undefined && !channelsExplicit) {
     channels = ['userFills', 'orderUpdates', 'openOrders', 'clearinghouseState', 'spotState'];
   }
+  if (
+    (extra.minTradeNotional !== undefined || extra.tradeSide !== undefined || extra.dedupeTrades) &&
+    !channels.includes('trades')
+  ) {
+    throw new CliUsageError('Trade filters require the trades channel.');
+  }
   try {
-    buildSubscriptions([], channels, { user, dex });
+    if (!extra.replay) buildSubscriptions([], channels, { user, dex });
   } catch (err) {
     if (err instanceof TypeError) throw new CliUsageError(err.message);
     throw err;
   }
-  if (channels.every(isUserStreamChannel)) {
+  if (!extra.replay && channels.every(isUserStreamChannel)) {
     coins = [];
   }
 
@@ -189,6 +262,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
     durationMs,
     showHelp,
     showVersion,
+    ...extra,
   };
 }
 
@@ -208,6 +282,15 @@ Options:
   --json              Emit one JSON object per event (NDJSON)
   --testnet           Connect to Hyperliquid testnet
   --no-fast           Disable fast: true on l2Book subscriptions
+  --record <file>     Record emitted events to a new NDJSON file (.gz for gzip)
+  --rotate-mb <n>     Split recordings into numbered files at this size in MiB
+  --replay <files>    Replay recorded NDJSON or gzip files, separated by commas
+                      Filter replay with --channels and --coins
+  --speed <n>         Replay speed: 0 immediate (default), 1 original timing, 2 twice as fast
+  --skip-invalid      Warn about and skip malformed lines during replay
+  --min-trade-notional <n>  Keep public trades with price * size at least n
+  --trade-side <side> Keep public trades where the taker was buy or sell
+  --dedupe-trades     Drop repeated public trades
   --limit <n>         Exit cleanly after receiving n events
   --duration <sec>    Exit cleanly after <sec> seconds
   -v, --version       Print the package version
@@ -377,6 +460,33 @@ export function formatEvent(
   return `[${ts}] ${event.channel}`;
 }
 
+function isDisplayEvent(value: unknown): value is WebsocketMessageEvent {
+  const obj = (v: unknown): v is Record<string, unknown> =>
+    typeof v === 'object' && v !== null && !Array.isArray(v);
+  if (!obj(value)) return false;
+  const d = value.data;
+  switch (value.channel) {
+    case 'bbo':
+      return obj(d) && typeof d.coin === 'string' && Array.isArray(d.bbo) &&
+        d.bbo.every((v: unknown) => v === null || obj(v));
+    case 'l2Book':
+      return obj(d) && typeof d.coin === 'string' && Array.isArray(d.levels) &&
+        Array.isArray(d.levels[0]) && Array.isArray(d.levels[1]) &&
+        d.levels[0].every(obj) && d.levels[1].every(obj);
+    case 'trades':
+      return Array.isArray(d) && d.every((t: unknown) => obj(t) && typeof t.coin === 'string');
+    case 'activeAssetCtx':
+    case 'activeSpotAssetCtx':
+      return obj(d) && typeof d.coin === 'string' && obj(d.ctx);
+    case 'candle':
+      return obj(d) && typeof d.s === 'string';
+    case 'allMids':
+      return obj(d) && obj(d.mids);
+    default:
+      return false;
+  }
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   const controller = new AbortController();
@@ -384,57 +494,138 @@ async function main() {
   let durationTimer: NodeJS.Timeout | undefined;
   let exiting = false;
   let resolvedCoins: readonly string[] = [];
+  let recorder: StreamRecorder | undefined;
+  const filter = createTradeFilter({
+    minTradeNotional: args.minTradeNotional,
+    tradeSide: args.tradeSide,
+    dedupeTrades: args.dedupeTrades,
+  });
 
-  const finish = () => {
+  const closeRecorder = () => {
+    recorder?.close();
+    recorder = undefined;
+  };
+  process.once('exit', closeRecorder);
+
+  const finish = (code = 0) => {
     if (exiting) return;
     exiting = true;
     if (durationTimer) clearTimeout(durationTimer);
     controller.abort();
+    closeRecorder();
     // Let stdout drain before exiting so piped NDJSON is never truncated
-    process.stdout.write('', () => process.exit(0));
+    process.stdout.write('', () => process.exit(code));
   };
-
-  if (args.durationMs > 0) {
-    durationTimer = setTimeout(finish, args.durationMs);
-  }
 
   const onSignal = () => finish();
   process.on('SIGINT', onSignal);
   process.on('SIGTERM', onSignal);
 
-  await startHyperliquidStream({
-    coins: args.coins,
-    channels: args.channels,
-    user: args.user,
-    dex: args.dex,
-    interval: args.interval,
-    testnet: args.testnet,
-    fastL2: args.fastL2,
-    signal: controller.signal,
-    onEvent: (event) => {
-      if (args.json) {
-        process.stdout.write(
-          JSON.stringify({
-            ts: Date.now(),
-            channel: event.channel,
-            data: event.data,
-          }) + '\n',
-        );
-      } else {
-        console.log(formatEvent(event, resolvedCoins));
+  if (args.durationMs > 0) {
+    durationTimer = setTimeout(finish, args.durationMs);
+  }
+
+  if (args.replay) {
+    const selectedCoins = args.coinsExplicit ? args.coins : [];
+    try {
+      for await (const event of readRecordedStream(args.replay, {
+        speed: args.replaySpeed ?? 0,
+        signal: controller.signal,
+        channels: args.channelsExplicit ? args.channels : undefined,
+        coins: selectedCoins,
+        onInvalidLine: args.skipInvalid
+          ? (error) => console.error('[hl-stream] Skipping malformed line: ' + error.message)
+          : undefined,
+      })) {
+        if (exiting) break;
+        const filtered = filter.filter(event);
+        if (!filtered) continue;
+        const display = { channel: filtered.channel, data: filtered.data, wsKey: 'public' };
+        let text: string;
+        if (args.json) {
+          text = JSON.stringify(filtered);
+        } else {
+          const time = '[' + new Date(filtered.ts).toISOString().slice(11, 23) + ']';
+          text = isDisplayEvent(display)
+            ? formatEvent(display, selectedCoins).replace(/\[\d\d:\d\d:\d\d\.\d\d\d\]/g, time)
+            : time + ' ' + filtered.channel + ' ' + JSON.stringify(filtered.data);
+        }
+        if (!process.stdout.write(text + '\n')) {
+          await new Promise<void>((resolve) => {
+            const done = () => {
+              process.stdout.removeListener('drain', done);
+              controller.signal.removeEventListener('abort', done);
+              resolve();
+            };
+            process.stdout.once('drain', done);
+            controller.signal.addEventListener('abort', done, { once: true });
+          });
+        }
+        count += 1;
+        if (args.limit > 0 && count >= args.limit) break;
       }
-      count += 1;
-      if (args.limit > 0 && count >= args.limit) {
-        finish();
-      }
-    },
-    onCoinsResolved: (coins) => {
-      resolvedCoins = coins;
-    },
-    onError: (err) => {
-      console.error('[hl-stream] WebSocket error:', err);
-    },
-  });
+      finish();
+    } catch (error) {
+      console.error('[hl-stream] Replay error:', error instanceof Error ? error.message : error);
+      finish(1);
+    }
+    return;
+  }
+
+  if (args.record) {
+    recorder = createStreamRecorder(args.record, { maxBytes: args.rotateBytes });
+  }
+
+  try {
+    await startHyperliquidStream({
+      coins: args.coins,
+      channels: args.channels,
+      user: args.user,
+      dex: args.dex,
+      interval: args.interval,
+      testnet: args.testnet,
+      fastL2: args.fastL2,
+      signal: controller.signal,
+      onEvent: (incoming) => {
+        if (exiting) return;
+        const event = filter.filter(incoming);
+        if (!event) return;
+        const ts = Date.now();
+        try {
+          recorder?.write(event, ts);
+        } catch (error) {
+          console.error('[hl-stream] Recording error:', error instanceof Error ? error.message : error);
+          finish(1);
+          return;
+        }
+        if (args.json) {
+          process.stdout.write(
+            JSON.stringify({
+              ts,
+              channel: event.channel,
+              data: event.data,
+            }) + '\n',
+          );
+        } else {
+          console.log(formatEvent(event, resolvedCoins));
+        }
+        count += 1;
+        if (args.limit > 0 && count >= args.limit) {
+          finish();
+        }
+      },
+      onCoinsResolved: (coins) => {
+        resolvedCoins = coins;
+      },
+      onError: (err) => {
+        console.error('[hl-stream] WebSocket error:', err);
+      },
+    });
+  } catch (error) {
+    closeRecorder();
+    controller.abort();
+    throw error;
+  }
 }
 
 function isMainModule(): boolean {
