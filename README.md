@@ -196,6 +196,47 @@ NDJSON (`--json`), one line per event:
 
 `ts` is the local receive time in milliseconds; `data` is the payload exactly as typed by `@siebly/hyperliquid-api`.
 
+## Serve Hyperliquid streams to browsers with Server-Sent Events
+
+Use `--serve` to share one Hyperliquid connection with several browsers or local applications:
+
+```sh
+node dist/cli.js --coins BTC,ETH,HYPE/USDC --channels bbo,trades,l2Book --serve 8787
+```
+
+Open http://127.0.0.1:8787/ to see a live table of the latest events.
+
+| Endpoint | Description |
+| --- | --- |
+| `/events` | Server-Sent Events. Each message contains `id`, `ts`, `channel` and `data` |
+| `/snapshot` | Latest event for each channel and market as JSON |
+| `/health` | Number of published events and connected clients |
+
+```sh
+curl -N 'http://127.0.0.1:8787/events?channels=trades&coins=BTC'
+curl 'http://127.0.0.1:8787/snapshot?channels=bbo'
+```
+
+Filters accept the canonical coin names used by Hyperliquid, such as `@107` for a Spot pair. Browsers reconnect automatically and receive missed events from the latest 500. If those events are no longer available, the server sends a `reset` event, after which you can request `/snapshot`. The server disconnects clients that fall too far behind.
+
+The server listens only on `127.0.0.1`. To allow a separate web application to read it, add `--allow-origin http://localhost:5173`. This option can be repeated. With `--replay`, the server remains available after the replay finishes until you stop it with Ctrl+C or `--duration`.
+
+```ts
+import { createStreamRelay, startHyperliquidStream } from 'hyperliquid-ws-stream';
+
+const relay = await createStreamRelay({ port: 8787 });
+const stream = await startHyperliquidStream({
+  coins: ['BTC'],
+  channels: ['trades'],
+  onEvent: (event) => relay.publish(event),
+});
+
+process.once('SIGINT', () => {
+  stream.close();
+  relay.close();
+});
+```
+
 ## Record, filter and replay streams
 
 Record live Hyperliquid, Spot or HIP-3 market data and replay it offline:

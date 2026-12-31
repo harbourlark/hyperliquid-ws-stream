@@ -2,6 +2,7 @@
 import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import type { CandleInterval, WebsocketMessageEvent } from '@siebly/hyperliquid-api';
+import { createStreamRelay, type StreamRelay } from './server.js';
 import {
   createStreamRecorder,
   createTradeFilter,
@@ -49,6 +50,8 @@ export interface ParsedCliArgs {
   coinsExplicit?: boolean;
   channelsExplicit?: boolean;
   minTradeNotional?: number;
+  servePort?: number;
+  allowOrigins?: string[];
   tradeSide?: 'buy' | 'sell';
   dedupeTrades?: boolean;
 }
@@ -172,6 +175,24 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
         throw new CliUsageError(`Invalid --duration value: ${value}. Must be a positive number of seconds.`);
       }
       durationMs = Math.round(parsed * 1000);
+    } else if (flag === '--serve') {
+      const value = takeValue(flag);
+      const n = Number(value);
+      if (!/^\d+$/.test(value) || n > 65535) {
+        throw new CliUsageError('--serve must be a port from 0 to 65535.');
+      }
+      extra.servePort = n;
+    } else if (flag === '--allow-origin') {
+      const value = takeValue(flag);
+      let valid = false;
+      try {
+        const url = new URL(value);
+        valid = (url.protocol === 'http:' || url.protocol === 'https:') && url.origin === value;
+      } catch {
+        valid = false;
+      }
+      if (!valid) throw new CliUsageError('--allow-origin must be an HTTP or HTTPS origin without a path.');
+      extra.allowOrigins = [...(extra.allowOrigins ?? []), value];
     } else if (flag === '--record') {
       extra.record = takeValue(flag);
     } else if (flag === '--rotate-mb') {
@@ -214,6 +235,9 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
     }
   }
 
+  if (extra.allowOrigins && extra.servePort === undefined) {
+    throw new CliUsageError('--allow-origin requires --serve.');
+  }
   if (extra.rotateBytes !== undefined && extra.record === undefined) {
     throw new CliUsageError('--rotate-mb requires --record.');
   }
@@ -282,6 +306,8 @@ Options:
   --json              Emit one JSON object per event (NDJSON)
   --testnet           Connect to Hyperliquid testnet
   --no-fast           Disable fast: true on l2Book subscriptions
+  --serve <port>      Serve live events over local HTTP and Server-Sent Events
+  --allow-origin <url> Allow a browser origin to read --serve (repeatable)
   --record <file>     Record emitted events to a new NDJSON file (.gz for gzip)
   --rotate-mb <n>     Split recordings into numbered files at this size in MiB
   --replay <files>    Replay recorded NDJSON or gzip files, separated by commas
@@ -495,6 +521,7 @@ async function main() {
   let exiting = false;
   let resolvedCoins: readonly string[] = [];
   let recorder: StreamRecorder | undefined;
+  let relay: StreamRelay | undefined;
   const filter = createTradeFilter({
     minTradeNotional: args.minTradeNotional,
     tradeSide: args.tradeSide,
@@ -513,6 +540,7 @@ async function main() {
     if (durationTimer) clearTimeout(durationTimer);
     controller.abort();
     closeRecorder();
+    relay?.close();
     // Let stdout drain before exiting so piped NDJSON is never truncated
     process.stdout.write('', () => process.exit(code));
   };
@@ -523,6 +551,15 @@ async function main() {
 
   if (args.durationMs > 0) {
     durationTimer = setTimeout(finish, args.durationMs);
+  }
+
+  if (args.servePort !== undefined) {
+    relay = await createStreamRelay({ port: args.servePort, allowOrigins: args.allowOrigins });
+    if (exiting) {
+      relay.close();
+      return;
+    }
+    console.error('[hl-stream] Serving events at ' + relay.url);
   }
 
   if (args.replay) {
@@ -540,6 +577,7 @@ async function main() {
         if (exiting) break;
         const filtered = filter.filter(event);
         if (!filtered) continue;
+        relay?.publish(filtered, filtered.ts);
         const display = { channel: filtered.channel, data: filtered.data, wsKey: 'public' };
         let text: string;
         if (args.json) {
@@ -564,7 +602,11 @@ async function main() {
         count += 1;
         if (args.limit > 0 && count >= args.limit) break;
       }
-      finish();
+      if (relay && !exiting) {
+        console.error('[hl-stream] Replay finished; the server remains available until stopped.');
+      } else {
+        finish();
+      }
     } catch (error) {
       console.error('[hl-stream] Replay error:', error instanceof Error ? error.message : error);
       finish(1);
@@ -598,6 +640,7 @@ async function main() {
           finish(1);
           return;
         }
+        relay?.publish(event, ts);
         if (args.json) {
           process.stdout.write(
             JSON.stringify({
@@ -623,6 +666,7 @@ async function main() {
     });
   } catch (error) {
     closeRecorder();
+    relay?.close();
     controller.abort();
     throw error;
   }

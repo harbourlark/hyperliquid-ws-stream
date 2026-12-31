@@ -371,6 +371,14 @@ export async function* streamHyperliquidEvents(
 }
 
 export {
+  createStreamRelay,
+  type RelayEnvelope,
+  type RelayEvent,
+  type StreamRelay,
+  type StreamRelayOptions,
+} from './server.js';
+
+export {
   createStreamRecorder,
   createTradeFilter,
   readRecordedStream,
