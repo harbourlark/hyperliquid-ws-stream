@@ -3,8 +3,10 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import type { CandleInterval, WebsocketMessageEvent } from '@siebly/hyperliquid-api';
 import { createStreamRelay, type StreamRelay } from './server.js';
+import { createTradeAggregator, parseAggregationWindow, type TradeFlowBar } from './flow.js';
 import {
   createStreamRecorder,
+  type RecordedStreamEvent,
   createTradeFilter,
   readRecordedStream,
   type StreamRecorder,
@@ -54,6 +56,7 @@ export interface ParsedCliArgs {
   allowOrigins?: string[];
   tradeSide?: 'buy' | 'sell';
   dedupeTrades?: boolean;
+  aggregateTradesMs?: number;
 }
 
 function readVersion(): string {
@@ -224,6 +227,13 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
         throw new CliUsageError('--trade-side must be buy or sell.');
       }
       extra.tradeSide = side;
+    } else if (flag === '--aggregate-trades') {
+      try {
+        extra.aggregateTradesMs = parseAggregationWindow(takeValue(flag));
+      } catch (err) {
+        if (err instanceof TypeError) throw new CliUsageError(flag + ': ' + err.message);
+        throw err;
+      }
     } else if (flag === '--dedupe-trades') {
       extra.dedupeTrades = true;
     } else if (flag === '--version' || flag === '-v') {
@@ -256,6 +266,13 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
 
   if (user !== undefined && !channelsExplicit) {
     channels = ['userFills', 'orderUpdates', 'openOrders', 'clearinghouseState', 'spotState'];
+  }
+  if (extra.aggregateTradesMs !== undefined) {
+    if (!channelsExplicit && user === undefined) channels = ['trades'];
+    if (user !== undefined || dex !== undefined || channels.length !== 1 || channels[0] !== 'trades') {
+      throw new CliUsageError('--aggregate-trades supports only the public trades channel.');
+    }
+    if (extra.replay) extra.channelsExplicit = true;
   }
   if (
     (extra.minTradeNotional !== undefined || extra.tradeSide !== undefined || extra.dedupeTrades) &&
@@ -317,6 +334,7 @@ Options:
   --min-trade-notional <n>  Keep public trades with price * size at least n
   --trade-side <side> Keep public trades where the taker was buy or sell
   --dedupe-trades     Drop repeated public trades
+  --aggregate-trades <window>  Emit OHLCV, VWAP and buy/sell trade flow (for example 5s, 1m)
   --limit <n>         Exit cleanly after receiving n events
   --duration <sec>    Exit cleanly after <sec> seconds
   -v, --version       Print the package version
@@ -522,6 +540,20 @@ async function main() {
   let resolvedCoins: readonly string[] = [];
   let recorder: StreamRecorder | undefined;
   let relay: StreamRelay | undefined;
+  let aggregationTimer: NodeJS.Timeout | undefined;
+  let lastReplayTs = Date.now();
+  const aggregator = args.aggregateTradesMs !== undefined
+    ? createTradeAggregator({ windowMs: args.aggregateTradesMs })
+    : undefined;
+  const formatFlow = (bar: TradeFlowBar): string =>
+    '[' + new Date(bar.startTime).toISOString() + '] ' + bar.coin +
+    ' tradeFlow close=' + bar.close + ' vwap=' + Number(bar.vwap.toFixed(6)) +
+    ' volume=' + Number(bar.volume.toFixed(8)) +
+    ' buy=' + Number(bar.buyVolume.toFixed(8)) +
+    ' sell=' + Number(bar.sellVolume.toFixed(8)) +
+    ' delta=' + Number(bar.deltaVolume.toFixed(8)) +
+    ' cumulativeDelta=' + Number(bar.cumulativeDeltaVolume.toFixed(8)) +
+    (bar.partial ? ' (partial)' : '');
   const filter = createTradeFilter({
     minTradeNotional: args.minTradeNotional,
     tradeSide: args.tradeSide,
@@ -538,6 +570,17 @@ async function main() {
     if (exiting) return;
     exiting = true;
     if (durationTimer) clearTimeout(durationTimer);
+    if (aggregationTimer) clearInterval(aggregationTimer);
+    if (aggregator && code === 0 && !(args.limit > 0 && count >= args.limit)) {
+      for (const bar of aggregator.flush()) {
+        const ts = args.replay ? lastReplayTs : Date.now();
+        const event = { channel: 'tradeFlow', data: bar };
+        relay?.publish(event, ts);
+        process.stdout.write((args.json ? JSON.stringify({ ts, ...event }) : formatFlow(bar)) + '\n');
+        count += 1;
+        if (args.limit > 0 && count >= args.limit) break;
+      }
+    }
     controller.abort();
     closeRecorder();
     relay?.close();
@@ -565,7 +608,7 @@ async function main() {
   if (args.replay) {
     const selectedCoins = args.coinsExplicit ? args.coins : [];
     try {
-      for await (const event of readRecordedStream(args.replay, {
+      const replaySource = readRecordedStream(args.replay, {
         speed: args.replaySpeed ?? 0,
         signal: controller.signal,
         channels: args.channelsExplicit ? args.channels : undefined,
@@ -573,10 +616,29 @@ async function main() {
         onInvalidLine: args.skipInvalid
           ? (error) => console.error('[hl-stream] Skipping malformed line: ' + error.message)
           : undefined,
-      })) {
+      });
+      async function* replayOutput(): AsyncGenerator<RecordedStreamEvent> {
+        for await (const event of replaySource) {
+          if (exiting) return;
+          lastReplayTs = event.ts;
+          const filtered = filter.filter(event);
+          if (!filtered) continue;
+          if (!aggregator) {
+            yield filtered;
+          } else {
+            for (const data of aggregator.add(filtered)) {
+              yield { ts: event.ts, channel: 'tradeFlow', data };
+            }
+          }
+        }
+        if (aggregator && !exiting) {
+          for (const data of aggregator.flush()) {
+            yield { ts: lastReplayTs, channel: 'tradeFlow', data };
+          }
+        }
+      }
+      for await (const filtered of replayOutput()) {
         if (exiting) break;
-        const filtered = filter.filter(event);
-        if (!filtered) continue;
         relay?.publish(filtered, filtered.ts);
         const display = { channel: filtered.channel, data: filtered.data, wsKey: 'public' };
         let text: string;
@@ -584,7 +646,9 @@ async function main() {
           text = JSON.stringify(filtered);
         } else {
           const time = '[' + new Date(filtered.ts).toISOString().slice(11, 23) + ']';
-          text = isDisplayEvent(display)
+          text = filtered.channel === 'tradeFlow'
+            ? formatFlow(filtered.data as TradeFlowBar)
+            : isDisplayEvent(display)
             ? formatEvent(display, selectedCoins).replace(/\[\d\d:\d\d:\d\d\.\d\d\d\]/g, time)
             : time + ' ' + filtered.channel + ' ' + JSON.stringify(filtered.data);
         }
@@ -618,6 +682,25 @@ async function main() {
     recorder = createStreamRecorder(args.record, { maxBytes: args.rotateBytes });
   }
 
+  function emitFlow(bars: TradeFlowBar[]): void {
+    for (const bar of bars) {
+      if (exiting) return;
+      const ts = Date.now();
+      relay?.publish({ channel: 'tradeFlow', data: bar }, ts);
+      process.stdout.write(
+        (args.json ? JSON.stringify({ ts, channel: 'tradeFlow', data: bar }) : formatFlow(bar)) + '\n',
+      );
+      count += 1;
+      if (args.limit > 0 && count >= args.limit) finish();
+    }
+  }
+
+  if (aggregator && !exiting) {
+    aggregationTimer = setInterval(() => {
+      if (!exiting) emitFlow(aggregator.expire(Date.now() - 1000));
+    }, 500);
+  }
+
   try {
     await startHyperliquidStream({
       coins: args.coins,
@@ -638,6 +721,15 @@ async function main() {
         } catch (error) {
           console.error('[hl-stream] Recording error:', error instanceof Error ? error.message : error);
           finish(1);
+          return;
+        }
+        if (aggregator) {
+          try {
+            emitFlow(aggregator.add(event));
+          } catch (error) {
+            console.error('[hl-stream] Aggregation error:', error instanceof Error ? error.message : error);
+            finish(1);
+          }
           return;
         }
         relay?.publish(event, ts);
@@ -665,6 +757,7 @@ async function main() {
       },
     });
   } catch (error) {
+    if (aggregationTimer) clearInterval(aggregationTimer);
     closeRecorder();
     relay?.close();
     controller.abort();

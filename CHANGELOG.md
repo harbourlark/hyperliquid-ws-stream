@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added live and offline trade aggregation into OHLCV, VWAP and buy/sell order-flow windows (`--aggregate-trades`, library function `createTradeAggregator`).
+
 - Added a local HTTP and Server-Sent Events relay with a browser dashboard (`--serve`, `--allow-origin`, library function `createStreamRelay`), including filtering, snapshots and client reconnection.
 
 - Added recording with file rotation and gzip compression (`--record`, `--rotate-mb`), offline replay with speed and market filters (`--replay`, `--speed`), and public trade filters (`--min-trade-notional`, `--trade-side`, `--dedupe-trades`). These features are also available as library functions.

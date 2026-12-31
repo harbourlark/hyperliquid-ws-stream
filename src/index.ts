@@ -389,3 +389,10 @@ export {
   type TradeFilter,
   type TradeFilterOptions,
 } from './recording.js';
+
+export {
+  createTradeAggregator,
+  parseAggregationWindow,
+  type TradeAggregator,
+  type TradeFlowBar,
+} from './flow.js';

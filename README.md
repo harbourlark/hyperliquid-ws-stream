@@ -273,6 +273,35 @@ Account recordings can contain private information about trading activity. Keep 
 
 Learn more in the [Hyperliquid WebSocket API guide](https://docs.siebly.com/hyperliquid/guides/websockets.html) and at [Siebly](https://siebly.io/).
 
+## Aggregate Hyperliquid trades into candles and order flow
+
+Convert live or recorded public trades into time windows with open, high, low, close, volume, volume-weighted average price (VWAP), taker buying and selling volume, and cumulative volume delta:
+
+```sh
+hl-stream --coins BTC,ETH,xyz:TSLA --aggregate-trades 10s --duration 60
+hl-stream --coins HYPE --aggregate-trades 1m --json > hype-flow.ndjson
+hl-stream --coins BTC --aggregate-trades 5s --serve 8787
+hl-stream --replay capture.ndjson.gz --aggregate-trades 1m --json
+```
+
+Windows are aligned to UTC and can be between `1s` and `24h`. The command subscribes to public trades by default in this mode. Repeated trades are removed automatically, and existing trade filters apply before aggregation. Aggregated events use the `tradeFlow` channel in JSON output and the Server-Sent Events relay; browser clients can filter by `?channels=tradeFlow&coins=BTC`.
+
+Live windows close shortly after their end time. When the duration ends, you stop the command, or a replay finishes, remaining windows are emitted with `partial: true`. If you use `--limit`, it counts emitted aggregated events and stops immediately at that number. A trade arriving after its window closed is emitted as a separate late bar with `late: true`. Windows without trades are omitted. The initial subscription snapshot and the first window may contain only part of that period.
+
+If you combine `--aggregate-trades` with `--record`, the recording contains the original filtered trades, so you can replay it with a different window.
+
+```ts
+import { createTradeAggregator, readRecordedStream } from 'hyperliquid-ws-stream';
+
+const flow = createTradeAggregator({ windowMs: 60_000 });
+for await (const event of readRecordedStream('capture.ndjson', { channels: ['trades'] })) {
+  for (const bar of flow.add(event)) console.log(bar);
+}
+for (const bar of flow.flush()) console.log(bar);
+```
+
+For other exchanges, see the SDKs at [Siebly](https://siebly.com/).
+
 ## Example output
 
 Captured from the public Hyperliquid mainnet WebSocket on 27 December 2026, around 15:55 UK. No keys are needed for any of these commands.
