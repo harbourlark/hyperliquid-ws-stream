@@ -79,6 +79,9 @@ Flags accept either `--flag value` or `--flag=value`.
 | `--min-trade-notional <n>` | off | Keep public trades whose price multiplied by size is at least this value |
 | `--trade-side <side>` | both | Keep public trades where the taker was `buy` or `sell` |
 | `--dedupe-trades` | off | Drop repeated public trades, remembering the latest 20,000 trades |
+| `--book-summary` | off | Summarise `l2Book` snapshots as spread, depth bands, imbalance and estimated fills. See [order book summaries](#stream-hyperliquid-order-book-depth-and-estimated-fills) |
+| `--depth-bps <list>` | `1,2,5,10` | Depth bands in basis points from the mid price; requires `--book-summary` |
+| `--quote-amounts <list>` | `1000,10000` | Quote amounts for buy and sell fill estimates; requires `--book-summary` |
 | `--limit <n>` | `0` (unlimited) | Exit with code 0 after `n` WebSocket events |
 | `--duration <sec>` | `0` (unlimited) | Exit with code 0 after `sec` seconds (flushes stdout cleanly) |
 | `-v, --version` | | Print the package version |
@@ -301,6 +304,36 @@ for (const bar of flow.flush()) console.log(bar);
 ```
 
 For other exchanges, see the SDKs at [Siebly](https://siebly.com/).
+
+## Stream Hyperliquid order book depth and estimated fills
+
+Add `--book-summary` to calculate spreads, microprice, depth and order book imbalance for Hyperliquid perpetual, Spot and HIP-3 markets:
+
+```sh
+hl-stream --coins BTC,ETH,xyz:TSLA --book-summary --no-fast --duration 60
+hl-stream --coins HYPE --book-summary --no-fast --depth-bps 1,2,5 --quote-amounts 1000,50000 --json
+hl-stream --coins BTC --book-summary --no-fast --record btc-books.ndjson.gz --duration 60
+hl-stream --replay btc-books.ndjson.gz --book-summary --depth-bps 2 --json
+hl-stream --coins BTC --book-summary --serve 8787
+```
+
+Each `bookSummary` event contains the best bid and ask, mid price and spread. Microprice weights the best bid and ask by the opposite side's size. Depth bands are measured in basis points from the mid price and default to 1, 2, 5 and 10. Imbalance is bid notional minus ask notional, divided by the sum of both; positive values mean there is more visible bid notional in that band.
+
+`bidCoverage` and `askCoverage` indicate whether the visible levels reach each band's boundary. The default fast stream contains five levels per side; add `--no-fast` for up to 20 levels. Calculations include only the levels returned by Hyperliquid.
+
+Fill estimates default to quote amounts of 1,000 and 10,000. A buy spends the specified quote amount across ask levels. A sell sells the base quantity that would be worth that amount at the mid price. Slippage is measured against the mid price. If the visible book cannot fill the whole amount, `complete` is `false`. These estimates describe the current snapshot and do not place orders. If either side of the book is empty, the summary still reports the available side, while `mid` is `null` and `depth` and `fills` are empty.
+
+With `--record`, the file stores the original `l2Book` events for later replay with different settings. `--serve` publishes summaries to the Server-Sent Events relay, where clients can filter by `?channels=bookSummary&coins=BTC`.
+
+```ts
+import { createBookSummariser, readRecordedStream } from 'hyperliquid-ws-stream';
+
+const summary = createBookSummariser({ depthBps: [1, 5], quoteAmounts: [1000] });
+for await (const event of readRecordedStream('btc-books.ndjson.gz', { channels: ['l2Book'] })) {
+  const book = summary.summarise(event);
+  if (book) console.log(book);
+}
+```
 
 ## Example output
 

@@ -18,6 +18,9 @@ node dist/cli.js --coins BTC --channels bbo
 
 Pass `--user <public address>` to the CLI, or `user` to the library, to stream Hyperliquid fills, orders, positions, spot balances and funding payments without a private key. Use `--dex <name>` for open orders and positions on a HIP-3 builder DEX.
 
+## Order book summaries
+Pass --book-summary to stream spread, microprice, depth, imbalance and estimated buy and sell fills from l2Book. Use --no-fast for up to 20 levels per side, --depth-bps to set depth bands and --quote-amounts to set fill amounts. Also works with --replay and --serve. Library: createBookSummariser.
+
 ## Browser relay
 
 Pass `--serve 8787` to serve `/events` (Server-Sent Events), `/snapshot` and a browser dashboard on 127.0.0.1. Library: `createStreamRelay`.

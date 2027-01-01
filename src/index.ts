@@ -396,3 +396,12 @@ export {
   type TradeAggregator,
   type TradeFlowBar,
 } from './flow.js';
+
+export {
+  createBookSummariser,
+  parseBookList,
+  type BookDepthBand,
+  type BookFillEstimate,
+  type BookSummary,
+  type BookSummaryOptions,
+} from './book.js';

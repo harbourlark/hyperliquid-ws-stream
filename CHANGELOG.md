@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added live and offline order book summaries (`--book-summary`, `--depth-bps`, `--quote-amounts`, library function `createBookSummariser`) with spreads, microprice, depth bands, imbalance and estimated buy and sell fills.
+
 - Added live and offline trade aggregation into OHLCV, VWAP and buy/sell order-flow windows (`--aggregate-trades`, library function `createTradeAggregator`).
 
 - Added a local HTTP and Server-Sent Events relay with a browser dashboard (`--serve`, `--allow-origin`, library function `createStreamRelay`), including filtering, snapshots and client reconnection.

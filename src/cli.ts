@@ -3,6 +3,7 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import type { CandleInterval, WebsocketMessageEvent } from '@siebly/hyperliquid-api';
 import { createStreamRelay, type StreamRelay } from './server.js';
+import { createBookSummariser, parseBookList, type BookSummary } from './book.js';
 import { createTradeAggregator, parseAggregationWindow, type TradeFlowBar } from './flow.js';
 import {
   createStreamRecorder,
@@ -57,6 +58,9 @@ export interface ParsedCliArgs {
   tradeSide?: 'buy' | 'sell';
   dedupeTrades?: boolean;
   aggregateTradesMs?: number;
+  bookSummary?: boolean;
+  depthBps?: number[];
+  quoteAmounts?: number[];
 }
 
 function readVersion(): string {
@@ -234,6 +238,18 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
         if (err instanceof TypeError) throw new CliUsageError(flag + ': ' + err.message);
         throw err;
       }
+    } else if (flag === '--book-summary') {
+      if (inlineValue !== undefined) throw new CliUsageError('--book-summary does not take a value.');
+      extra.bookSummary = true;
+    } else if (flag === '--depth-bps' || flag === '--quote-amounts') {
+      try {
+        const values = parseBookList(takeValue(flag), flag === '--depth-bps' ? 'depth' : 'quote');
+        if (flag === '--depth-bps') extra.depthBps = values;
+        else extra.quoteAmounts = values;
+      } catch (err) {
+        if (err instanceof TypeError) throw new CliUsageError(flag + ': ' + err.message);
+        throw err;
+      }
     } else if (flag === '--dedupe-trades') {
       extra.dedupeTrades = true;
     } else if (flag === '--version' || flag === '-v') {
@@ -273,6 +289,16 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
       throw new CliUsageError('--aggregate-trades supports only the public trades channel.');
     }
     if (extra.replay) extra.channelsExplicit = true;
+  }
+  if (extra.bookSummary) {
+    if (extra.aggregateTradesMs !== undefined) throw new CliUsageError('--book-summary and --aggregate-trades cannot be combined.');
+    if (!channelsExplicit && user === undefined) channels = ['l2Book'];
+    if (user !== undefined || dex !== undefined || channels.length !== 1 || channels[0] !== 'l2Book') {
+      throw new CliUsageError('--book-summary supports only the public l2Book channel.');
+    }
+    if (extra.replay) extra.channelsExplicit = true;
+  } else if (extra.depthBps !== undefined || extra.quoteAmounts !== undefined) {
+    throw new CliUsageError('--depth-bps and --quote-amounts require --book-summary.');
   }
   if (
     (extra.minTradeNotional !== undefined || extra.tradeSide !== undefined || extra.dedupeTrades) &&
@@ -335,6 +361,9 @@ Options:
   --trade-side <side> Keep public trades where the taker was buy or sell
   --dedupe-trades     Drop repeated public trades
   --aggregate-trades <window>  Emit OHLCV, VWAP and buy/sell trade flow (for example 5s, 1m)
+  --book-summary      Emit spread, depth bands, imbalance and estimated order book fills
+  --depth-bps <list>  Depth bands in basis points (default 1,2,5,10)
+  --quote-amounts <list>  Quote amounts for fill estimates (default 1000,10000)
   --limit <n>         Exit cleanly after receiving n events
   --duration <sec>    Exit cleanly after <sec> seconds
   -v, --version       Print the package version
@@ -554,6 +583,18 @@ async function main() {
     ' delta=' + Number(bar.deltaVolume.toFixed(8)) +
     ' cumulativeDelta=' + Number(bar.cumulativeDeltaVolume.toFixed(8)) +
     (bar.partial ? ' (partial)' : '');
+  const bookSummariser = args.bookSummary
+    ? createBookSummariser({ depthBps: args.depthBps, quoteAmounts: args.quoteAmounts })
+    : undefined;
+  const formatBook = (book: BookSummary): string => {
+    const n = (v: number | null): string => v === null ? 'n/a' : String(Number(v.toFixed(6)));
+    return '[' + new Date(book.time).toISOString() + '] ' + book.coin +
+      ' bookSummary mid=' + n(book.mid) + ' spreadBps=' + n(book.spreadBps) +
+      book.depth.map((d) => ' depth' + d.bps + 'bps=' + n(d.bidNotional) + '/' + n(d.askNotional) +
+        ' imbalance=' + n(d.imbalance)).join('') +
+      book.fills.map((f) => ' ' + f.side + f.requestedQuote + '=' + n(f.averagePrice) +
+        (f.complete ? '' : ' (partial)')).join('');
+  };
   const filter = createTradeFilter({
     minTradeNotional: args.minTradeNotional,
     tradeSide: args.tradeSide,
@@ -623,7 +664,10 @@ async function main() {
           lastReplayTs = event.ts;
           const filtered = filter.filter(event);
           if (!filtered) continue;
-          if (!aggregator) {
+          if (bookSummariser) {
+            const data = bookSummariser.summarise(filtered);
+            if (data) yield { ts: event.ts, channel: 'bookSummary', data };
+          } else if (!aggregator) {
             yield filtered;
           } else {
             for (const data of aggregator.add(filtered)) {
@@ -646,7 +690,9 @@ async function main() {
           text = JSON.stringify(filtered);
         } else {
           const time = '[' + new Date(filtered.ts).toISOString().slice(11, 23) + ']';
-          text = filtered.channel === 'tradeFlow'
+          text = filtered.channel === 'bookSummary'
+            ? formatBook(filtered.data as BookSummary)
+            : filtered.channel === 'tradeFlow'
             ? formatFlow(filtered.data as TradeFlowBar)
             : isDisplayEvent(display)
             ? formatEvent(display, selectedCoins).replace(/\[\d\d:\d\d:\d\d\.\d\d\d\]/g, time)
@@ -721,6 +767,23 @@ async function main() {
         } catch (error) {
           console.error('[hl-stream] Recording error:', error instanceof Error ? error.message : error);
           finish(1);
+          return;
+        }
+        if (bookSummariser) {
+          try {
+            const data = bookSummariser.summarise(event);
+            if (data) {
+              relay?.publish({ channel: 'bookSummary', data }, ts);
+              process.stdout.write(
+                (args.json ? JSON.stringify({ ts, channel: 'bookSummary', data }) : formatBook(data)) + '\n',
+              );
+              count += 1;
+              if (args.limit > 0 && count >= args.limit) finish();
+            }
+          } catch (error) {
+            console.error('[hl-stream] Order book error:', error instanceof Error ? error.message : error);
+            finish(1);
+          }
           return;
         }
         if (aggregator) {
