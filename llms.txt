@@ -24,6 +24,9 @@ Pass --book-summary to stream spread, microprice, depth, imbalance and estimated
 ## Historical and live candles
 Pass `--backfill <n>` to load recent Hyperliquid OHLCV candles and continue with live updates. Add `--history-only` to download and exit, `--closed-candles` to emit completed candles once, or `--csv <file>` to save CSV on exit. Library: `fetchHyperliquidCandles`, `startHyperliquidCandles`, `candlesToCsv`.
 
+## Technical indicators
+Pass `--indicators all` or a list such as `--indicators rsi,macd,ema` to calculate indicators from historical Hyperliquid candles and stream live updates. Supports SMA, EMA, RSI, MACD, Bollinger Bands, ATR and rolling VWAP. Works with `--history-only`, `--closed-candles`, `--csv` and `--serve`. Library: `fetchHyperliquidIndicators`, `startHyperliquidIndicators`, `calculateHyperliquidIndicators`, `indicatorsToCsv`.
+
 ## Browser relay
 
 Pass `--serve 8787` to serve `/events` (Server-Sent Events), `/snapshot` and a browser dashboard on 127.0.0.1. Library: `createStreamRelay`.

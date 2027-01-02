@@ -4,6 +4,14 @@ import { fileURLToPath } from 'node:url';
 import type { CandleInterval, WebsocketMessageEvent } from '@siebly/hyperliquid-api';
 import { candlesToCsv, fetchHyperliquidCandles, startHyperliquidCandles, type CandleUpdate } from './candles.js';
 import { createStreamRelay, type StreamRelay } from './server.js';
+import {
+  fetchHyperliquidIndicators,
+  indicatorsToCsv,
+  parseIndicators,
+  startHyperliquidIndicators,
+  type Indicator,
+  type IndicatorUpdate,
+} from './indicators.js';
 import { createBookSummariser, parseBookList, type BookSummary } from './book.js';
 import { createTradeAggregator, parseAggregationWindow, type TradeFlowBar } from './flow.js';
 import {
@@ -66,6 +74,8 @@ export interface ParsedCliArgs {
   historyOnly?: boolean;
   closedCandles?: boolean;
   csv?: string;
+  indicators?: Indicator[];
+  indicatorPeriod?: number;
 }
 
 function readVersion(): string {
@@ -254,6 +264,20 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
       if (inlineValue !== undefined) throw new CliUsageError(flag + ' does not take a value.');
       if (flag === '--history-only') extra.historyOnly = true;
       else extra.closedCandles = true;
+    } else if (flag === '--indicators') {
+      try {
+        extra.indicators = parseIndicators(takeValue(flag));
+      } catch (err) {
+        if (err instanceof TypeError) throw new CliUsageError(flag + ': ' + err.message);
+        throw err;
+      }
+    } else if (flag === '--indicator-period') {
+      const value = takeValue(flag);
+      const n = Number(value);
+      if (!/^\d+$/.test(value) || !Number.isInteger(n) || n < 2 || n > 1000) {
+        throw new CliUsageError('--indicator-period must be an integer between 2 and 1000.');
+      }
+      extra.indicatorPeriod = n;
     } else if (flag === '--csv') {
       extra.csv = takeValue(flag);
     } else if (flag === '--book-summary') {
@@ -277,6 +301,12 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
     } else {
       throw new CliUsageError(`Unknown or incomplete option: ${raw}`);
     }
+  }
+
+  if (extra.indicators) {
+    extra.backfill ??= 200;
+  } else if (extra.indicatorPeriod !== undefined) {
+    throw new CliUsageError('--indicator-period requires --indicators.');
   }
 
   if (extra.backfill !== undefined) {
@@ -385,7 +415,10 @@ Options:
   --interval <iv>     Candle interval when using candle channel (default: 1m)
   --backfill <n>      Load n recent exchange candles per market (1-5000), then stream live
                       candles and recover missed data after reconnections
-  --history-only      Exit after loading historical candles; requires --backfill
+  --indicators <list> Stream technical indicators: sma, ema, rsi, macd, bollinger, atr, vwap
+                      or all. Uses 200 historical candles unless --backfill is set
+  --indicator-period <n> Period for SMA, EMA, Bollinger Bands and rolling VWAP (default 20)
+  --history-only      Exit after loading historical candles; requires --backfill or --indicators
   --closed-candles    Emit each candle once, only after its interval ends; requires --backfill
   --csv <file>        Save the latest value of each emitted candle to a new CSV file on exit;
                       requires --backfill
@@ -646,13 +679,19 @@ async function main() {
     dedupeTrades: args.dedupeTrades,
   });
 
+  const csvIndicators = new Map<string, IndicatorUpdate>();
+  const saveIndicator = (update: IndicatorUpdate): void => {
+    csvIndicators.set(JSON.stringify([update.coin, update.interval, update.t]), update);
+  };
   const closeCsv = () => {
     if (csvFd === undefined) return;
     const fd = csvFd;
     csvFd = undefined;
     try {
       ftruncateSync(fd, 0);
-      writeFileSync(fd, candlesToCsv(csvCandles.values()));
+      writeFileSync(fd, args.indicators
+        ? indicatorsToCsv(csvIndicators.values())
+        : candlesToCsv(csvCandles.values()));
     } finally {
       closeSync(fd);
     }
@@ -783,6 +822,71 @@ async function main() {
       }
     } catch (error) {
       console.error('[hl-stream] Replay error:', error instanceof Error ? error.message : error);
+      finish(1);
+    }
+    return;
+  }
+
+  if (args.indicators) {
+    const emitIndicator = (update: IndicatorUpdate): void => {
+      if (exiting) return;
+      if (args.csv !== undefined) saveIndicator(update);
+      const ts = Date.now();
+      relay?.publish({ channel: 'indicators', data: update }, ts);
+      const format = (value: number | null): string => value === null ? 'n/a' : String(Number(value.toPrecision(8)));
+      const values: string[] = [];
+      for (const [name, value] of Object.entries(update.indicators)) {
+        if (value !== null && typeof value === 'object') {
+          values.push(name + '=' + Object.entries(value).map(([k, v]) => k + ':' + format(v as number | null)).join('/'));
+        } else {
+          values.push(name + '=' + format(value as number | null));
+        }
+      }
+      if (update.crossings.length) {
+        values.push('crossings=' + update.crossings.map((c) => c.indicator + ':' + c.direction).join(','));
+      }
+      process.stdout.write((args.json
+        ? JSON.stringify({ ts, channel: 'indicators', data: update })
+        : '[' + new Date(update.t).toISOString() + '] ' + update.coin + ' ' + update.interval +
+          ' ' + update.source + (update.closed ? ' closed' : ' open') +
+          ' c=' + update.close + ' ' + values.join(' ')) + '\n');
+      count += 1;
+      if (args.limit > 0 && count >= args.limit) finish();
+    };
+    try {
+      if (args.csv !== undefined) csvFd = openSync(args.csv, 'wx', 0o600);
+      const options = {
+        coins: args.coins,
+        count: args.backfill ?? 200,
+        interval: args.interval,
+        testnet: args.testnet,
+        signal: controller.signal,
+        closedOnly: args.closedCandles,
+        indicators: args.indicators,
+        period: args.indicatorPeriod,
+      };
+      if (args.historyOnly) {
+        const history = await fetchHyperliquidIndicators(options);
+        for (const update of history) {
+          if (exiting) break;
+          emitIndicator(update);
+        }
+        finish();
+      } else {
+        await startHyperliquidIndicators({
+          ...options,
+          onHistory: args.csv !== undefined
+            ? (updates) => { for (const update of updates) saveIndicator(update); }
+            : undefined,
+          onIndicator: emitIndicator,
+          onError: (error) => console.error(
+            '[hl-stream] Indicator error:', error instanceof Error ? error.message : error,
+          ),
+        });
+      }
+    } catch (error) {
+      if (exiting) return;
+      console.error('[hl-stream] Indicator error:', error instanceof Error ? error.message : error);
       finish(1);
     }
     return;

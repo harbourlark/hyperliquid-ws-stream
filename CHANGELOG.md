@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added historical and live technical indicators (`--indicators`, `--indicator-period`) for SMA, EMA, RSI, MACD, Bollinger Bands, ATR and rolling VWAP, with crossing detection, Server-Sent Events and CSV export. Library functions: `fetchHyperliquidIndicators`, `startHyperliquidIndicators`, `calculateHyperliquidIndicators` and `indicatorsToCsv`.
+
 - Added historical exchange candle downloads with a transition to live WebSocket updates (`--backfill`, `--history-only`), recovery after reconnection, completed-candle output (`--closed-candles`) and CSV export (`--csv`). Library functions: `fetchHyperliquidCandles`, `startHyperliquidCandles` and `candlesToCsv`.
 
 - Added live and offline order book summaries (`--book-summary`, `--depth-bps`, `--quote-amounts`, library function `createBookSummariser`) with spreads, microprice, depth bands, imbalance and estimated buy and sell fills.

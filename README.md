@@ -86,6 +86,8 @@ Flags accept either `--flag value` or `--flag=value`.
 | `--book-summary` | off | Summarise `l2Book` snapshots as spread, depth bands, imbalance and estimated fills. See [order book summaries](#stream-hyperliquid-order-book-depth-and-estimated-fills) |
 | `--depth-bps <list>` | `1,2,5,10` | Depth bands in basis points from the mid price; requires `--book-summary` |
 | `--quote-amounts <list>` | `1000,10000` | Quote amounts for buy and sell fill estimates; requires `--book-summary` |
+| `--indicators <list>` | off | Calculate technical indicators from Hyperliquid candles: `sma`, `ema`, `rsi`, `macd`, `bollinger`, `atr`, `vwap` or `all`. See [technical indicators](#stream-hyperliquid-technical-indicators) |
+| `--indicator-period <n>` | `20` | Period from 2 to 1000 for SMA, EMA, Bollinger Bands and rolling VWAP; requires `--indicators` |
 | `--limit <n>` | `0` (unlimited) | Exit with code 0 after `n` WebSocket events |
 | `--duration <sec>` | `0` (unlimited) | Exit with code 0 after `sec` seconds (flushes stdout cleanly) |
 | `-v, --version` | | Print the package version |
@@ -392,6 +394,56 @@ process.once('SIGINT', () => stream.close());
 ```
 
 `stream.getCandles()` returns the retained candles, optionally for one canonical coin name, and `stream.sync()` refreshes them from REST. Both functions accept `testnet`, `signal` and an optional `restClient`. See [examples/historical-live-candles.mjs](examples/historical-live-candles.mjs) for a runnable example and the [Hyperliquid API documentation](https://docs.siebly.com/hyperliquid/) for the underlying SDK clients.
+
+## Stream Hyperliquid technical indicators
+
+```bash
+# Print current indicators for BTC and ETH, then stream live updates
+node dist/cli.js --coins BTC,ETH --interval 15m --indicators all
+
+# Emit RSI and MACD only when a candle closes
+node dist/cli.js --coins HYPE --interval 1h --indicators rsi,macd --closed-candles --json
+
+# Download daily indicators and save them as CSV
+node dist/cli.js --coins BTC --interval 1d --backfill 300 --history-only --indicators ema,bollinger --indicator-period 50 --csv btc-indicators.csv > /dev/null
+
+# Serve indicator updates to a browser
+node dist/cli.js --coins BTC,ETH --indicators rsi,atr,vwap --serve 8787
+```
+
+The CLI downloads 200 recent candles per market by default; change this with `--backfill`. Live streams print the latest calculation for each market first and then send updates when candles change. Add `--history-only` to print every downloaded candle. NDJSON and Server-Sent Events use the `indicators` channel. A correction to an earlier candle recalculates and emits that candle and any later retained candles.
+
+| Indicator | Calculation |
+| --- | --- |
+| `sma`, `ema` | Simple and exponential moving averages of closing prices. EMA starts with the simple average of the first period |
+| `rsi` | Wilder's relative strength index over 14 changes. A flat series returns 50 |
+| `macd` | Difference between 12-period and 26-period EMAs, with a 9-period EMA signal and histogram |
+| `bollinger` | Simple moving average with upper and lower bands two population standard deviations away |
+| `atr` | Wilder's average true range over 14 candles |
+| `vwap` | Rolling VWAP using each candle's typical price, weighted by candle volume |
+
+Values are `null` (or `n/a` in the terminal) until enough candles are available. The `crossings` array records whether the closing price crossed the SMA or EMA, or the MACD line crossed its signal, compared with the previous candle. Open candles can change those crossings before they close. Each calculation uses the retained candles, so removing the oldest candle can slightly change recursive indicators such as EMA and RSI.
+
+```js
+import { startHyperliquidIndicators } from 'hyperliquid-ws-stream';
+
+const stream = await startHyperliquidIndicators({
+  coins: ['BTC', 'ETH'],
+  interval: '5m',
+  count: 200,
+  indicators: ['rsi', 'macd', 'bollinger'],
+  onIndicator(update) {
+    console.log(update.coin, update.close, update.indicators, update.crossings);
+  },
+  onError(error) {
+    console.error(error);
+  },
+});
+
+process.once('SIGINT', () => stream.close());
+```
+
+Library callers can set `rsiPeriod` and `atrPeriod`. Use `fetchHyperliquidIndicators` for a REST download, or `calculateHyperliquidIndicators` to calculate indicators from candles you already have. These public candle requests need no API key. See the [Hyperliquid technical indicators guide](https://docs.siebly.com/hyperliquid/guides/hyperliquid-technical-indicators-api.html) and the [Siebly SDKs](https://siebly.io/).
 
 ## Example output
 

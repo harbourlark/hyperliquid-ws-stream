@@ -427,3 +427,19 @@ export {
   type FetchCandlesOptions,
   type HistoricalCandles,
 } from './candles.js';
+export {
+  calculateHyperliquidIndicators,
+  fetchHyperliquidIndicators,
+  startHyperliquidIndicators,
+  indicatorsToCsv,
+  parseIndicators,
+  INDICATORS,
+  type Indicator,
+  type IndicatorSettings,
+  type IndicatorUpdate,
+  type IndicatorValues,
+  type IndicatorCrossing,
+  type FetchIndicatorsOptions,
+  type IndicatorStream,
+  type IndicatorStreamOptions,
+} from './indicators.js';
