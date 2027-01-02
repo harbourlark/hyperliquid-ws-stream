@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-import { readFileSync, realpathSync } from 'node:fs';
+import { closeSync, ftruncateSync, openSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import type { CandleInterval, WebsocketMessageEvent } from '@siebly/hyperliquid-api';
+import { candlesToCsv, fetchHyperliquidCandles, startHyperliquidCandles, type CandleUpdate } from './candles.js';
 import { createStreamRelay, type StreamRelay } from './server.js';
 import { createBookSummariser, parseBookList, type BookSummary } from './book.js';
 import { createTradeAggregator, parseAggregationWindow, type TradeFlowBar } from './flow.js';
@@ -61,6 +62,10 @@ export interface ParsedCliArgs {
   bookSummary?: boolean;
   depthBps?: number[];
   quoteAmounts?: number[];
+  backfill?: number;
+  historyOnly?: boolean;
+  closedCandles?: boolean;
+  csv?: string;
 }
 
 function readVersion(): string {
@@ -238,6 +243,19 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
         if (err instanceof TypeError) throw new CliUsageError(flag + ': ' + err.message);
         throw err;
       }
+    } else if (flag === '--backfill') {
+      const value = takeValue(flag);
+      const n = Number(value);
+      if (!/^\d+$/.test(value) || !Number.isInteger(n) || n < 1 || n > 5000) {
+        throw new CliUsageError('--backfill must be an integer between 1 and 5000.');
+      }
+      extra.backfill = n;
+    } else if (flag === '--history-only' || flag === '--closed-candles') {
+      if (inlineValue !== undefined) throw new CliUsageError(flag + ' does not take a value.');
+      if (flag === '--history-only') extra.historyOnly = true;
+      else extra.closedCandles = true;
+    } else if (flag === '--csv') {
+      extra.csv = takeValue(flag);
     } else if (flag === '--book-summary') {
       if (inlineValue !== undefined) throw new CliUsageError('--book-summary does not take a value.');
       extra.bookSummary = true;
@@ -259,6 +277,25 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
     } else {
       throw new CliUsageError(`Unknown or incomplete option: ${raw}`);
     }
+  }
+
+  if (extra.backfill !== undefined) {
+    if (!channelsExplicit && user === undefined) channels = ['candle'];
+    if (user !== undefined || dex !== undefined || channels.length !== 1 || channels[0] !== 'candle') {
+      throw new CliUsageError('--backfill supports only the public candle channel.');
+    }
+    if (
+      extra.replay || extra.record !== undefined || extra.rotateBytes !== undefined ||
+      extra.aggregateTradesMs !== undefined || extra.bookSummary ||
+      extra.minTradeNotional !== undefined || extra.tradeSide !== undefined || extra.dedupeTrades
+    ) {
+      throw new CliUsageError('--backfill cannot be combined with recording, replay, trade filters or other summary modes.');
+    }
+    if (extra.historyOnly && (extra.servePort !== undefined || extra.allowOrigins)) {
+      throw new CliUsageError('--history-only cannot be combined with --serve.');
+    }
+  } else if (extra.historyOnly || extra.closedCandles || extra.csv !== undefined) {
+    throw new CliUsageError('--history-only, --closed-candles and --csv require --backfill.');
   }
 
   if (extra.allowOrigins && extra.servePort === undefined) {
@@ -346,6 +383,12 @@ Options:
                       userFills,orderUpdates,openOrders,clearinghouseState,spotState)
   --dex <name>        HIP-3 builder DEX for openOrders and clearinghouseState (for example xyz)
   --interval <iv>     Candle interval when using candle channel (default: 1m)
+  --backfill <n>      Load n recent exchange candles per market (1-5000), then stream live
+                      candles and recover missed data after reconnections
+  --history-only      Exit after loading historical candles; requires --backfill
+  --closed-candles    Emit each candle once, only after its interval ends; requires --backfill
+  --csv <file>        Save the latest value of each emitted candle to a new CSV file on exit;
+                      requires --backfill
   --json              Emit one JSON object per event (NDJSON)
   --testnet           Connect to Hyperliquid testnet
   --no-fast           Disable fast: true on l2Book subscriptions
@@ -570,6 +613,8 @@ async function main() {
   let recorder: StreamRecorder | undefined;
   let relay: StreamRelay | undefined;
   let aggregationTimer: NodeJS.Timeout | undefined;
+  let csvFd: number | undefined;
+  const csvCandles = new Map<string, CandleUpdate>();
   let lastReplayTs = Date.now();
   const aggregator = args.aggregateTradesMs !== undefined
     ? createTradeAggregator({ windowMs: args.aggregateTradesMs })
@@ -601,6 +646,19 @@ async function main() {
     dedupeTrades: args.dedupeTrades,
   });
 
+  const closeCsv = () => {
+    if (csvFd === undefined) return;
+    const fd = csvFd;
+    csvFd = undefined;
+    try {
+      ftruncateSync(fd, 0);
+      writeFileSync(fd, candlesToCsv(csvCandles.values()));
+    } finally {
+      closeSync(fd);
+    }
+  };
+  process.once('exit', () => closeCsv());
+
   const closeRecorder = () => {
     recorder?.close();
     recorder = undefined;
@@ -624,6 +682,12 @@ async function main() {
     }
     controller.abort();
     closeRecorder();
+    try {
+      closeCsv();
+    } catch (error) {
+      console.error('[hl-stream] CSV error:', error instanceof Error ? error.message : error);
+      code = 1;
+    }
     relay?.close();
     // Let stdout drain before exiting so piped NDJSON is never truncated
     process.stdout.write('', () => process.exit(code));
@@ -719,6 +783,63 @@ async function main() {
       }
     } catch (error) {
       console.error('[hl-stream] Replay error:', error instanceof Error ? error.message : error);
+      finish(1);
+    }
+    return;
+  }
+
+  if (args.backfill !== undefined) {
+    const emitCandle = (candle: CandleUpdate): void => {
+      if (exiting) return;
+      if (args.csv !== undefined) {
+        csvCandles.set(JSON.stringify([candle.coin, candle.i, candle.t]), candle);
+      }
+      const ts = Date.now();
+      relay?.publish({ channel: 'candleHistory', data: candle }, ts);
+      const text = args.json
+        ? JSON.stringify({ ts, channel: 'candleHistory', data: candle })
+        : '[' + new Date(candle.t).toISOString() + '] ' + candle.coin +
+          ' ' + candle.i + ' ' + candle.source + (candle.closed ? ' closed' : ' open') +
+          ' o=' + candle.o + ' h=' + candle.h + ' l=' + candle.l +
+          ' c=' + candle.c + ' v=' + candle.v + ' n=' + candle.n;
+      process.stdout.write(text + '\n');
+      count += 1;
+      if (args.limit > 0 && count >= args.limit) finish();
+    };
+    try {
+      if (args.csv !== undefined) {
+        csvFd = openSync(args.csv, 'wx', 0o600);
+      }
+      if (args.historyOnly) {
+        const history = await fetchHyperliquidCandles({
+          coins: args.coins,
+          count: args.backfill,
+          interval: args.interval,
+          testnet: args.testnet,
+          signal: controller.signal,
+        });
+        for (const candle of history.candles) {
+          if (exiting) break;
+          if (!args.closedCandles || candle.closed) emitCandle(candle);
+        }
+        finish();
+      } else {
+        await startHyperliquidCandles({
+          coins: args.coins,
+          count: args.backfill,
+          interval: args.interval,
+          testnet: args.testnet,
+          signal: controller.signal,
+          closedOnly: args.closedCandles,
+          onCandle: emitCandle,
+          onError: (error) => console.error(
+            '[hl-stream] Candle error:', error instanceof Error ? error.message : error,
+          ),
+        });
+      }
+    } catch (error) {
+      if (exiting) return;
+      console.error('[hl-stream] Candle error:', error instanceof Error ? error.message : error);
       finish(1);
     }
     return;

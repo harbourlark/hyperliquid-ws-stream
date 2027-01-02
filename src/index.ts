@@ -108,6 +108,8 @@ export interface StreamOptions {
   signal?: AbortSignal;
   onEvent: (event: WebsocketMessageEvent) => void;
   onError?: (err: unknown) => void;
+  /** Called when the client is created, before any connection is opened. */
+  onClient?: (client: WebsocketClient) => void;
   /** Called with canonical coin names after resolution and before any events are delivered. */
   onCoinsResolved?: (coins: readonly string[]) => void;
 }
@@ -259,6 +261,13 @@ export async function startHyperliquidStream(
 
   options.signal?.addEventListener('abort', close, { once: true });
 
+  try {
+    options.onClient?.(client);
+  } catch (err) {
+    close();
+    throw err;
+  }
+
   client.on('message', (event: WebsocketMessageEvent) => {
     if (!closed) {
       options.onEvent(event);
@@ -405,3 +414,16 @@ export {
   type BookSummary,
   type BookSummaryOptions,
 } from './book.js';
+
+export {
+  candlesToCsv,
+  fetchHyperliquidCandles,
+  startHyperliquidCandles,
+  type CandleRestClient,
+  type CandleSource,
+  type CandleStream,
+  type CandleStreamOptions,
+  type CandleUpdate,
+  type FetchCandlesOptions,
+  type HistoricalCandles,
+} from './candles.js';

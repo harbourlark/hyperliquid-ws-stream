@@ -6,7 +6,7 @@
 [![Node.js](https://img.shields.io/badge/Node.js-%3E%3D20-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
 [![Licence: MIT](https://img.shields.io/badge/Licence-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
-Stream live Hyperliquid WebSocket market data from your terminal or your own TypeScript code: BBO spreads, fast L2 order books, trades, OHLCV candles, market-wide `allMids`, and active asset contexts (mark price, funding, open interest). Output is readable terminal lines, NDJSON for `jq` and log shippers, or an `AsyncIterable` stream in Node.js.
+Stream live Hyperliquid WebSocket market data from your terminal or your own TypeScript code: BBO spreads, fast L2 order books, trades, OHLCV candles, market-wide `allMids`, and active asset contexts (mark price, funding, open interest). Output is readable terminal lines, NDJSON for `jq` and log shippers, or an `AsyncIterable` stream in Node.js. You can also [download historical Hyperliquid candles](#download-historical-hyperliquid-candles-and-continue-with-live-data) and continue from those candles with live updates.
 
 No API keys, no wallet, no config. Transport, reconnection, and heartbeats are handled by the [`@siebly/hyperliquid-api`](https://github.com/sieblyio/hyperliquid-api) SDK, and every event is typed with its exported `WebsocketMessageEvent` union.
 
@@ -68,6 +68,10 @@ Flags accept either `--flag value` or `--flag=value`.
 | `--user <address>` | none | Public address of a Hyperliquid account, sub-account or vault. Without `--channels`, streams `userFills`, `orderUpdates`, `openOrders`, `clearinghouseState` and `spotState` |
 | `--dex <name>` | main perp DEX | HIP-3 builder DEX for `openOrders` and `clearinghouseState`, for example `xyz` |
 | `--interval <iv>` | `1m` | Candle interval for `candle` (`1m`, `3m`, `5m`, `15m`, `30m`, `1h`, `2h`, `4h`, `8h`, `12h`, `1d`, `3d`, `1w`, `1M`) |
+| `--backfill <n>` | off | Load 1 to 5000 recent exchange candles per market, then stream live candles and recover data after reconnections. See [historical and live candles](#download-historical-hyperliquid-candles-and-continue-with-live-data) |
+| `--history-only` | off | Exit after downloading historical candles; requires `--backfill` |
+| `--closed-candles` | off | Emit each completed candle once; requires `--backfill` |
+| `--csv <file>` | off | Save the latest value of each emitted candle to a new CSV file on exit; requires `--backfill` |
 | `--json` | off | Emit one JSON object per event (NDJSON) |
 | `--testnet` | off | Connect to Hyperliquid testnet instead of mainnet |
 | `--no-fast` | off | Disable `fast: true` on `l2Book` subscriptions |
@@ -334,6 +338,60 @@ for await (const event of readRecordedStream('btc-books.ndjson.gz', { channels: 
   if (book) console.log(book);
 }
 ```
+
+## Download historical Hyperliquid candles and continue with live data
+
+Use `--backfill` to load recent OHLCV candles from the Hyperliquid REST API, then continue receiving updates over the WebSocket API. This works for perpetual markets, spot pairs and HIP-3 builder markets, without an API key. The mode selects the `candle` channel automatically. The commands below run from a [source build](#quick-start).
+
+```bash
+# Load 100 hourly candles per market and continue with live updates
+node dist/cli.js --coins BTC,ETH,HYPE/USDC,xyz:TSLA --backfill 100 --interval 1h --duration 60 --csv candles.csv --json
+
+# Download historical candles to CSV and exit
+node dist/cli.js --coins BTC,ETH --backfill 500 --history-only --interval 1d --csv daily.csv > /dev/null
+
+# Print only completed candles, once per candle interval
+node dist/cli.js --coins BTC --backfill 20 --closed-candles --interval 1m --json
+```
+
+The stream subscribes before downloading history and buffers live updates received during the download, so the initial data includes those updates. When the WebSocket reconnects, it downloads recent candles again to recover missed intervals and update previous values. If that request fails, an error is printed to stderr and the request is retried five seconds later.
+
+`--backfill` accepts 1 to 5000 candles per market. Hyperliquid retains approximately the latest 5000 candles for each interval, so a request returns fewer candles when less history is available. The current, unfinished candle is included unless you pass `--closed-candles`.
+
+With `--closed-candles`, the CLI waits two seconds after an interval ends, fetches the final values over REST and prints the completed candle once. Updates within an open interval are not printed.
+
+NDJSON output uses the separate `candleHistory` channel, leaving the existing `candle` output unchanged. Each object keeps the exchange fields `t`, `T`, `s`, `i`, `o`, `h`, `l`, `c`, `v` and `n`, and adds `coin`, `source` (`history`, `live` or `recovery`) and `closed`. Identify a candle by `coin`, `i` and `t`; later updates replace earlier values for the same candle. `--limit` counts both historical candles and subsequent updates in this mode. Combine it with `--serve` to publish these events to browsers.
+
+`--csv` creates a new owner-only file and refuses to overwrite an existing one. On exit, including Ctrl+C, it writes one row per emitted candle with its latest value, using UTC timestamps. The CLI keeps these candles in memory until it exits.
+
+Use the same feature in Node.js after building from source:
+
+```js
+import { fetchHyperliquidCandles, startHyperliquidCandles } from 'hyperliquid-ws-stream';
+
+const history = await fetchHyperliquidCandles({
+  coins: ['BTC'],
+  interval: '1h',
+  count: 24,
+});
+console.log(history.candles);
+
+const stream = await startHyperliquidCandles({
+  coins: ['BTC', 'ETH'],
+  interval: '1m',
+  count: 100,
+  onCandle(candle) {
+    console.log(candle.source, candle.coin, new Date(candle.t).toISOString(), candle.c);
+  },
+  onError(error) {
+    console.error(error);
+  },
+});
+
+process.once('SIGINT', () => stream.close());
+```
+
+`stream.getCandles()` returns the retained candles, optionally for one canonical coin name, and `stream.sync()` refreshes them from REST. Both functions accept `testnet`, `signal` and an optional `restClient`. See [examples/historical-live-candles.mjs](examples/historical-live-candles.mjs) for a runnable example and the [Hyperliquid API documentation](https://docs.siebly.com/hyperliquid/) for the underlying SDK clients.
 
 ## Example output
 
